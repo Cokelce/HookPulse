@@ -181,7 +181,12 @@ public final class BiubiuHooks {
             Method m = client.getDeclaredMethod("onPageFinished", ucWv, String.class);
             xi.hook(m).intercept(chain -> {
                 Object r = chain.proceed();
-                injectIfSpeedupPage(chain.getArg(0), chain.getArg(1));
+                Object wv = chain.getArg(0);
+                Object url = chain.getArg(1);
+                if (wv != null && url instanceof String && ((String) url).contains("biubiu001.com/speedup")) {
+                    sSpeedupWebView = new java.lang.ref.WeakReference<>(wv);
+                }
+                injectIfSpeedupPage(wv, url);
                 return r;
             });
         } catch (Throwable t) {
@@ -235,6 +240,8 @@ public final class BiubiuHooks {
     //   用 checkAdStatus().getATTopAdInfo().getShowId() 取真实 showId，
     //   调 i.c(showId)（= App 在 onReward 里做的事）→ videoReport → i$b → 给 H5 发 state=1。
     private static java.lang.ref.WeakReference<Object> sPendingLoader = new java.lang.ref.WeakReference<>(null);
+    private static volatile java.lang.ref.WeakReference<Object> sSpeedupWebView = new java.lang.ref.WeakReference<>(null);
+    private static volatile long sFakeAt = 0L;
 
     private static void installNativeClaim(final XposedInterface xi, final ClassLoader cl) {
         try {
@@ -288,6 +295,18 @@ public final class BiubiuHooks {
                         call(listener, "onReward", info);
                         call(listener, "onRewardedVideoAdPlayEnd", info);
                         toast("[HP] 已为你跳过广告");
+                        sFakeAt = System.currentTimeMillis();
+                        // 对方做法：伪造回调后再让 H5 走一遍桥接回调
+                        final Object wv = sSpeedupWebView.get();
+                        if (wv != null) {
+                            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                                try {
+                                    wv.getClass().getMethod("evaluateJavascript", String.class,
+                                            android.webkit.ValueCallback.class).invoke(wv,
+                                            "NativeApp.callNative(\"msg_play_ad_video\");", (Object) null);
+                                } catch (Throwable ignored) {}
+                            }, 500L);
+                        }
                         final Object lf = listener; final Object inf = info;
                         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
                                 () -> { try { call(lf, "onRewardedVideoAdClosed", inf); } catch (Throwable ignored) {} }, 2500L);
@@ -302,6 +321,45 @@ public final class BiubiuHooks {
             });
         } catch (Throwable t) {
             log(xi, "skip controlShow : " + t);
+        }
+        // 防循环：callJS 触发的二次 msg_play_ad_video 在 15s 内直接吞掉（回占位符，不起新广告）
+        try {
+            Class<?> jsif = Class.forName("com.r2.diablo.arch.componnent.hybird.windvane.WVUCNativeWebView$WVJSInterface", false, cl);
+            Method pm = jsif.getDeclaredMethod("prompt", String.class);
+            xi.hook(pm).intercept(chain -> {
+                if (Config.on(TARGET, K_NATIVE_CLAIM, true)) {
+                    Object a0 = chain.getArg(0);
+                    if (a0 instanceof String && ((String) a0).contains("msg_play_ad_video")
+                            && System.currentTimeMillis() - sFakeAt < 15000L) {
+                        toast("[HP] 已拦截二次拉起广告");
+                        return "[{}]";
+                    }
+                }
+                return chain.proceed();
+            });
+        } catch (Throwable t) {
+            log(xi, "skip prompt guard : " + t);
+        }
+        // 对方做法：拦掉 App 的几条提示（今日已完成 / 操作太快 / 视频未准备好）
+        try {
+            Class<?> toastCls = Class.forName("com.aligame.uikit.widget.toast.NGToast", false, cl);
+            java.lang.reflect.Field fld = toastCls.getDeclaredField("l");
+            fld.setAccessible(true);
+            Method show = toastCls.getDeclaredMethod("v");
+            xi.hook(show).intercept(chain -> {
+                if (Config.on(TARGET, K_NATIVE_CLAIM, true)) {
+                    try {
+                        Object txt = fld.get(chain.getThisObject());
+                        if (txt instanceof String && (txt.equals("今日视频任务已完成，请明日再来")
+                                || txt.equals("操作太快啦，稍等一下下~") || txt.equals("视频还没准备好，请稍后再来~"))) {
+                            return null;   // 不显示
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                return chain.proceed();
+            });
+        } catch (Throwable t) {
+            log(xi, "skip toast guard : " + t);
         }
         // 诊断：state 通知 / 上报响应 / 上报失败
         try {
