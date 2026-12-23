@@ -234,6 +234,20 @@ public final class BiubiuHooks {
                 Object dto = chain.getArgs().isEmpty() ? null : chain.getArg(0);
                 if (dto == null) return ret;
                 try {
+                    // 会员标识（图标）：memberTag.memberType = 2 (TYPE_MEMBER_ALL，最高)
+                    try {
+                        Object tag = dto.getClass().getField("memberTag").get(dto);
+                        if (tag == null) {
+                            tag = userDto.getClass()
+                                    .getClassLoader()
+                                    .loadClass("com.njh.ping.mine.api.model.ping_server.user.base.GetUserInfoByIdResponse$MemberInfoDTO")
+                                    .getConstructor().newInstance();
+                            dto.getClass().getField("memberTag").set(dto, tag);
+                        }
+                        tag.getClass().getField("memberType").setLong(tag, 2L);
+                    } catch (Throwable t) {
+                        log(xi, "memberTag patch: " + t);
+                    }
                     Object cards = dto.getClass().getField("memberCards").get(dto);
                     if (cards instanceof List && !((List<?>) cards).isEmpty()) {
                         // 已有会员卡：把有效时间统一改到 2099

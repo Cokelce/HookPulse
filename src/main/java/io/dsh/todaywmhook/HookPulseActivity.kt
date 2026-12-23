@@ -253,13 +253,14 @@ private fun Pill(text: String, bg: Color, fg: Color) {
 }
 
 @Composable
-private fun StatusPill(target: HookTarget, refresh: Int = 0) {
+private fun StatusPill(target: HookTarget, refresh: Int = 0, enabled: Boolean = true) {
     val c = currentContext()
     val last = remember(target.pkg, refresh) {
         c.getSharedPreferences("hook_status", Context.MODE_PRIVATE)
             .getLong("last_" + target.pkg.replace('.', '_'), 0L)
     }
     when {
+        !enabled -> Pill("已关闭", Color(0xFFF1F5F9), Color(0xFF64748B))
         XposedBridge.running(target.pkg) -> Pill("已注入 · 运行中", Color(0xFFE7F8EF), Color(0xFF0F7647))
         XposedBridge.inScope(target.pkg) == true ->
             Pill("作用域已授权", Color(0xFFEEF2FF), Color(0xFF3730A3))
@@ -449,6 +450,31 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
 private object UpdateChecker {
     const val DEFAULT_REPO = "Cokelce/HookPulse"
 
+    /**
+     * 判断 Releases 的 tag 是否比当前版本新。
+     * tag 两种写法都支持：
+     *  - 点分版本号 v5.4 / 5.4.1 → 与当前 versionName 按分量比较
+     *  - 纯数字 v30 / 30 → 与当前 versionCode 比较
+     */
+    fun isNewerThan(tag: String, curCode: Int, curName: String): Boolean {
+        val raw = tag.trim().trimStart('v', 'V')
+        if (raw.isEmpty()) return false
+        if (raw.all { it.isDigit() }) {
+            val t = raw.toIntOrNull() ?: return false
+            return t > curCode
+        }
+        val tagParts = raw.split('.').map { it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+        val curParts = curName.trim().trimStart('v', 'V')
+            .split('.').map { it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+        val n = maxOf(tagParts.size, curParts.size)
+        for (i in 0 until n) {
+            val a = tagParts.getOrElse(i) { 0 }
+            val b = curParts.getOrElse(i) { 0 }
+            if (a != b) return a > b
+        }
+        return false
+    }
+
     /** GitHub Releases 最新版：{owner}/{repo} -> [tag, apkUrl, body, releasePageUrl] 或 null。 */
     fun checkGithub(ownerRepo: String): Array<String>? {
         val url = "https://api.github.com/repos/$ownerRepo/releases/latest"
@@ -487,11 +513,7 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
 
     fun runCheck() {
         if (checking) return
-        val repo = prefs.getString("github_repo", "") ?: ""
-        if (repo.isBlank()) {
-            android.widget.Toast.makeText(c, "尚未配置更新仓库", android.widget.Toast.LENGTH_SHORT).show()
-            return
-        }
+        val repo = UpdateChecker.DEFAULT_REPO
         checking = true
         state = "checking"
         Thread {
@@ -505,12 +527,12 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
                     text = "检查失败：仓库不存在或无 Releases"
                 } else {
                     val tag = r[0]; apk = r[1]; page = r[3]
-                    val newCode = tag.trimStart('v', 'V').filter { it.isDigit() }.ifBlank { "0" }.take(6).toInt()
                     val cur = try {
                         val pi = c.packageManager.getPackageInfo(c.packageName, 0)
                         if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt() else pi.versionCode
                     } catch (t: Throwable) { 0 }
-                    if (newCode > cur) {
+                    val newer = UpdateChecker.isNewerThan(tag, cur, currentVersionName(c))
+                    if (newer) {
                         newState = "has_new"
                         text = "发现新版本 $tag"
                     } else {
@@ -562,7 +584,22 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
                 Spacer(Modifier.width(4.dp))
                 Text("›", fontSize = 15.sp, color = Color(0xFF4F46E5), fontWeight = FontWeight.Bold)
             }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "仓库：" + UpdateChecker.DEFAULT_REPO,
+                fontSize = 10.sp,
+                color = cs.onSurfaceVariantSummary,
+            )
         }
+    }
+}
+
+/** 读取当前安装包的 versionName。 */
+private fun currentVersionName(c: Context): String {
+    return try {
+        c.packageManager.getPackageInfo(c.packageName, 0).versionName ?: ""
+    } catch (t: Throwable) {
+        ""
     }
 }
 
@@ -648,7 +685,7 @@ private fun AppCard(target: HookTarget, onOpen: (String) -> Unit, onTick: () -> 
     val cs = MiuixTheme.colorScheme
     val prefs = prefsFor(c, target.pkg)
     var master by remember(target.pkg) { mutableStateOf(prefs.getBoolean(Config.MASTER, false)) }
-    val onCount = target.features.count { prefs.getBoolean(it.key, it.defOn) }
+    val onCount = if (master) target.features.count { prefs.getBoolean(it.key, it.defOn) } else 0
 
     Card(
         modifier = Modifier
@@ -670,7 +707,7 @@ private fun AppCard(target: HookTarget, onOpen: (String) -> Unit, onTick: () -> 
                 Text(target.pkg, fontSize = 10.sp, color = cs.onSurfaceVariantSummary)
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    StatusPill(target, svcTick + poll)
+                    StatusPill(target, svcTick + poll, master)
                     Text("$onCount/${target.features.size} 功能开启", fontSize = 10.sp, color = cs.onSurfaceVariantSummary)
                 }
             }
@@ -812,7 +849,7 @@ private fun DetailScreen(
                             Text(target.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = cs.onSurface)
                             Text(target.pkg + " · " + target.versionLabel, fontSize = 10.sp, color = cs.onSurfaceVariantSummary)
                             Spacer(Modifier.height(4.dp))
-                            StatusPill(target, svcTick)
+                            StatusPill(target, svcTick, master)
                         }
                         Switch(
                             checked = master,
@@ -833,7 +870,7 @@ private fun DetailScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val onCount = target.features.count { prefs.getBoolean(it.key, it.defOn) }
+                        val onCount = if (master) target.features.count { prefs.getBoolean(it.key, it.defOn) } else 0
                         Text(
                             "已开启功能 $onCount / ${target.features.size}",
                             fontSize = 12.sp, color = cs.onSurfaceVariantSummary,

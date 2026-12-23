@@ -31,6 +31,11 @@ public final class SoutuHooks {
     static final String K_DUMP = "soutu_dump_classes";
     static final String K_LOG_NET = "soutu_log_network";
 
+    /** 2099-09-09 00:00:00 +08:00。 */
+    static final long VIP_EXPIRE_MS = 4092566400000L;
+    /** 最高 VIP 等级（en.ˉ 常量：0/1/2/3）。 */
+    static final int VIP_MAX_LEVEL = 3;
+
     /** 运行时探针已执行标记。 */
     private static volatile boolean dumped = false;
 
@@ -42,6 +47,8 @@ public final class SoutuHooks {
         installVipBean(xi, cl);
         installVipSingleton(xi, cl);
         installVipServices(xi, cl);
+        installVipFlags(xi, cl);
+        installGsonPatch(xi, cl);
         installTimesBeans(xi, cl);
         installPrefsGuard(xi, cl);
         installDump(xi, cl);
@@ -149,12 +156,7 @@ public final class SoutuHooks {
             // 主动改字段：拿到实例后把 isVip=true
             xi.hook(vd.getDeclaredConstructor()).intercept(chain -> {
                 Object self = chain.proceed();
-                try {
-                    Field f = vd.getDeclaredField("isVip");
-                    f.setAccessible(true);
-                    f.setBoolean(self, Config.on(TARGET, K_VIP, true));
-                } catch (Throwable ignored) {
-                }
+                if (Config.on(TARGET, K_VIP, true)) patchVipData(self);
                 return self;
             });
             log(xi, "VipData hooked");
@@ -179,17 +181,7 @@ public final class SoutuHooks {
                 if (m.getParameterTypes().length == 0 && m.getReturnType() == vd) {
                     xi.hook(m).intercept(chain -> {
                         Object r = chain.proceed();
-                        try {
-                            if (r != null && Config.on(TARGET, K_VIP, true)) {
-                                Field f = vd.getDeclaredField("isVip");
-                                f.setAccessible(true);
-                                f.setBoolean(r, true);
-                                Field lastM = vd.getDeclaredField("lastMillions");
-                                lastM.setAccessible(true);
-                                lastM.setLong(r, 4092566400000L); // 2099-09-09
-                            }
-                        } catch (Throwable ignored) {
-                        }
+                        if (r != null && Config.on(TARGET, K_VIP, true)) patchVipData(r);
                         return r;
                     });
                     log(xi, "singleton getter hooked: " + m.getName());
@@ -201,6 +193,37 @@ public final class SoutuHooks {
                     if (Config.on(TARGET, K_VIP, true)) return Boolean.TRUE;
                     return chain.proceed();
                 }));
+            } catch (Throwable ignored) {
+            }
+            // ✓ 静态方法 ʽ() 返回单例，hook 其 VipData 字段值
+            try {
+                for (final Method m : model.getDeclaredMethods()) {
+                    if (m.getParameterTypes().length == 0 && m.getReturnType() == model) {
+                        xi.hook(m).intercept(chain -> {
+                            Object inst = chain.proceed();
+                            if (inst == null) {
+                                try {
+                                    inst = model.getDeclaredConstructor().newInstance();
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            if (inst != null && Config.on(TARGET, K_VIP, true)) {
+                                try {
+                                    Field fd = model.getDeclaredField("ʼ");
+                                    fd.setAccessible(true);
+                                    Object vd0 = fd.get(inst);
+                                    if (vd0 == null) {
+                                        vd0 = vd.getDeclaredConstructor().newInstance();
+                                        fd.set(inst, vd0);
+                                    }
+                                    patchVipData(vd0);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            return inst;
+                        });
+                    }
+                }
             } catch (Throwable ignored) {
             }
         } catch (Throwable t) {
@@ -236,9 +259,193 @@ public final class SoutuHooks {
                     }
                 }
                 log(xi, "vip-service hooked: " + name + " x" + n);
+
+                // 无参 int 方法（ʼ/ʾ）：会员等级/类型 → 最高等级
+                for (final Method m : c.getDeclaredMethods()) {
+                    if (m.getParameterTypes().length == 0 && m.getReturnType() == int.class) {
+                        xi.hook(m).intercept(chain -> {
+                            if (Config.on(TARGET, K_VIP, true)) return VIP_MAX_LEVEL;
+                            return chain.proceed();
+                        });
+                    }
+                }
             } catch (Throwable t) {
                 log(xi, "skip " + name + " : " + t);
             }
+        }
+    }
+
+    // ================= 3b2. 所有 isVip() 标记（会员图标）=================
+
+    /**
+     * 壁纸/视频/工具配置等 bean 的 isVip() 控制界面上“会员”角标与会员图标。
+     * 统一置 true。运行时类若不存在则跳过。
+     */
+    private static void installVipFlags(final XposedInterface xi, final ClassLoader cl) {
+        String[] classes = {
+                "com.wander.android.searchpicturetool.myskin.bean.LogoWallpaper",
+                "com.wander.android.searchpicturetool.search.newSearch.NewLiveWallpaper",
+                "com.wander.common.appWidget.figurinesWidget.bean.FigurinesWallpaper",
+                "com.wander.common.base.bean.LiveWallpaper",
+                "com.wander.common.wallpaper.api.bean.LiveWallpaper",
+                "com.wander.common.wallpaper.video.action.BaseVideoTable",
+                "com.wander.common.plugin.aiPortrait.RandomConfigBean",
+                "com.wander.common.plugin.aiRunwayVideo.bean.AiRunwayPriceBean",
+                "com.wander.common.plugin.aiMultiAngleViewComfyUI.bean.MultiViewQualityBean",
+                "com.wander.common.comfyUi.aiImageToStereoscopic.bean.AiImageToStereoscopicQualityBean",
+        };
+        for (String name : classes) {
+            try {
+                Class<?> c = Class.forName(name, false, cl);
+                for (final Method m : c.getDeclaredMethods()) {
+                    if (m.getName().equals("isVip")
+                            && m.getParameterTypes().length == 0
+                            && m.getReturnType() == boolean.class) {
+                        xi.hook(m).intercept(chain -> {
+                            if (Config.on(TARGET, K_VIP, true)) return Boolean.TRUE;
+                            return chain.proceed();
+                        });
+                    }
+                }
+            } catch (Throwable ignored) {
+                // 类不存在不记录，避免刷日志
+            }
+        }
+    }
+
+    // ================= 3b3. Gson 反序列化后统一改写 =================
+
+    /**
+     * hook Gson 的 POJO 适配器 read()，每个 bean 反序列化完成后按类型改写字段：
+     *  - VipData: isVip=true, lastMillions=2099-09-09, vipName=至尊会员
+     *  - User: vipType/pcVipType/vipLabelLevel=3, 各到期时间=2099-09-09
+     *  - UserTimesVo: surplus/total=999999, isUsed=false
+     *  - Threshold: frequency=999999
+     *  - CurrencySurplus: surplus=999999
+     */
+    private static void installGsonPatch(final XposedInterface xi, final ClassLoader cl) {
+        try {
+            Class<?> factory = Class.forName(
+                    "com.google.gson.internal.bind.ReflectiveTypeAdapterFactory", false, cl);
+            Class<?> readerCls = Class.forName("com.google.gson.stream.JsonReader", false, cl);
+            int hooked = 0;
+            for (Class<?> inner : factory.getDeclaredClasses()) {
+                for (final Method m : inner.getDeclaredMethods()) {
+                    if (m.getName().equals("read")
+                            && m.getParameterTypes().length == 1
+                            && m.getParameterTypes()[0] == readerCls
+                            && m.getReturnType() == Object.class) {
+                        xi.hook(m).intercept(chain -> {
+                            Object r = chain.proceed();
+                            if (r != null) patchBean(r);
+                            return r;
+                        });
+                        hooked++;
+                    }
+                }
+            }
+            log(xi, "gson patch hooked x" + hooked);
+        } catch (Throwable t) {
+            log(xi, "skip gson patch: " + t);
+        }
+    }
+
+    private static void patchBean(Object o) {
+        if (o == null) return;
+        String cn = o.getClass().getName();
+        try {
+            if (cn.equals("com.wander.android.searchpicturetool.model.bean.VipData")) {
+                if (Config.on(TARGET, K_VIP, true)) patchVipData(o);
+            } else if (cn.equals("com.wander.common.vip.api.bean.User")) {
+                if (Config.on(TARGET, K_VIP, true)) patchUser(o);
+            } else if (cn.equals("com.wander.common.plugin.aiToolsFrequency.bean.UserTimesVo")) {
+                if (Config.on(TARGET, K_TIMES, true)) {
+                    setInt(o, "surplus", 999999);
+                    setInt(o, "total", 999999);
+                    setObj(o, "isUsed", Boolean.FALSE);
+                }
+            } else if (cn.equals("com.wander.common.plugin.aiToolsFrequency.bean.Threshold")) {
+                if (Config.on(TARGET, K_TIMES, true)) setInt(o, "frequency", 999999);
+            } else if (cn.equals("com.wander.common.currency.api.bean.CurrencySurplus")) {
+                if (Config.on(TARGET, K_TIMES, true)) setLong(o, "surplus", 999999L);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** VipData：已开通 + 有效期 2099-09-09 + 至尊会员名。 */
+    private static void patchVipData(Object self) {
+        try {
+            setObj(self, "isVip", Boolean.TRUE);
+            setLong(self, "lastMillions", VIP_EXPIRE_MS);
+            setObj(self, "hasFreeDays", Boolean.TRUE);
+            setInt(self, "freeDays", 99999);
+            Object name = get(self, "vipName");
+            if (name == null || ((String) name).isEmpty()) {
+                setObj(self, "vipName", "至尊会员");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** User：最高 VIP 等级 + 有效期 2099-09-09（个人/PC/活力三套字段一起改）。 */
+    private static void patchUser(Object self) {
+        try {
+            setInt(self, "vipType", VIP_MAX_LEVEL);
+            setInt(self, "pcVipType", VIP_MAX_LEVEL);
+            setInt(self, "vipLabelLevel", VIP_MAX_LEVEL);
+            setLong(self, "vipPastDueTime", VIP_EXPIRE_MS);
+            setLong(self, "pcVipPastDueTime", VIP_EXPIRE_MS);
+            setLong(self, "vitalityVipPastDueTime", VIP_EXPIRE_MS);
+            setLong(self, "vitalityPcVipPastDueTime", VIP_EXPIRE_MS);
+            Object label = get(self, "vipLabel");
+            if (label == null || ((String) label).isEmpty()) {
+                setObj(self, "vipLabel", "至尊会员");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Field field(Class<?> c, String name) throws NoSuchFieldException {
+        Class<?> cur = c;
+        while (cur != null) {
+            try {
+                Field f = cur.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException e) {
+                cur = cur.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(name);
+    }
+
+    private static Object get(Object o, String name) {
+        try {
+            return field(o.getClass(), name).get(o);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void setInt(Object o, String name, int v) {
+        try {
+            field(o.getClass(), name).setInt(o, v);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void setLong(Object o, String name, long v) {
+        try {
+            field(o.getClass(), name).setLong(o, v);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void setObj(Object o, String name, Object v) {
+        try {
+            field(o.getClass(), name).set(o, v);
+        } catch (Throwable ignored) {
         }
     }
 
