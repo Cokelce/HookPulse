@@ -31,6 +31,9 @@ public final class BiubiuHooks {
     static final String K_ADS = "bb_block_ads";
     static final String K_AUTO_SKIP = "bb_reward_auto_skip";
     static final String K_VIP_UI = "bb_vip_ui";
+    static final String K_H5_FREE = "bb_h5_free_time";
+    static final String K_FASTJSON_VIP = "bb_fastjson_vip";
+    static final String K_ROOT = "bb_root_bypass";
 
     /** 会员卡到期时间戳：2099-09-09 00:00:00 UTC+8。 */
     static final long VIP_EXPIRE_2099 = 4092566400000L;
@@ -46,6 +49,9 @@ public final class BiubiuHooks {
         installAdBlocking(xi, cl);
         installRewardAutoSkip(xi, cl);
         installVipUi(xi, cl);
+        installH5FreeTime(xi, cl);
+        installFastjsonVip(xi, cl);
+        installRootBypass(xi, cl);
     }
 
     // ---------------- 加速时长解锁 ----------------
@@ -253,6 +259,143 @@ public final class BiubiuHooks {
         }
     }
 
+    // ---------------- 免广告领时长（H5 注入，主方案） ----------------
+
+    /** 注入到「我的加速时长」页的 JS：倒计时全 0 + 写白名单 cookie。 */
+    private static final String H5_JS = "(function(){" +
+            "if(window.__hookpulse_free_time)return;window.__hookpulse_free_time=1;" +
+            "var tries=0;var t=setInterval(function(){tries++;" +
+            "var el=document.querySelector('.speedupVideoBox');" +
+            "if(el&&el.__vue__){try{" +
+            "Object.defineProperty(el.__vue__.constructor.prototype,'videoDuractionCDTime'," +
+            "{get:function(){return [0,0,0,0,0,0,0,0,0];},enumerable:false,configurable:true});" +
+            "el.__vue__.$forceUpdate();" +
+            "var id=el.__vue__.author&&el.__vue__.author.biubiuId;" +
+            "if(id){var d=new Date();d.setDate(d.getDate()+365);" +
+            "document.cookie='x_white_uid=uid_'+id+'; expires='+d.toUTCString()+'; path=/';}" +
+            "try{NativeApp.callNative('msg_common_toast',{message:'HookPulse 已解锁领时长',type:1},function(){});}catch(e){}" +
+            "}catch(e){}clearInterval(t);}else if(tries>80){clearInterval(t);}},500);" +
+            "})();";
+
+    private static void installH5FreeTime(final XposedInterface xi, final ClassLoader cl) {
+        // 框架 WebView.loadUrl：命中 biubiu001.com/speedup 页面时，页面加载后注入 JS
+        try {
+            Class<?> wv = Class.forName("android.webkit.WebView", false, cl);
+            Method load1 = wv.getMethod("loadUrl", String.class);
+            xi.hook(load1).intercept(chain -> {
+                Object r = chain.proceed();
+                injectIfSpeedupPage(chain.getThisObject(), chain.getArg(0));
+                return r;
+            });
+            Method load2 = wv.getMethod("loadUrl", String.class, java.util.Map.class);
+            xi.hook(load2).intercept(chain -> {
+                Object r = chain.proceed();
+                injectIfSpeedupPage(chain.getThisObject(), chain.getArg(0));
+                return r;
+            });
+        } catch (Throwable t) {
+            log(xi, "skip H5 free-time : " + t);
+        }
+    }
+
+    private static void injectIfSpeedupPage(final Object webView, Object urlObj) {
+        try {
+            if (!Config.on(TARGET, K_H5_FREE, true)) return;
+            if (!(urlObj instanceof String)) return;
+            String url = (String) urlObj;
+            if (!url.contains("biubiu001.com") || !url.contains("speedup")) return;
+            final android.webkit.WebView w = (android.webkit.WebView) webView;
+            android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            // JS 自带轮询等 Vue 挂载；这里错开三次注入，覆盖首屏/路由切换
+            long[] delays = {600L, 2000L, 4500L};
+            for (long d : delays) {
+                h.postDelayed(() -> {
+                    try { w.evaluateJavascript(H5_JS, null); } catch (Throwable ignored) {}
+                }, d);
+            }
+            log(null, "H5 free-time injected for " + url);
+        } catch (Throwable t) {
+            log(null, "H5 inject failed: " + t);
+        }
+    }
+
+    // ---------------- 本地 VIP 标记（fastjson 文本替换） ----------------
+
+    private static void installFastjsonVip(final XposedInterface xi, final ClassLoader cl) {
+        try {
+            Class<?> json = Class.forName("com.alibaba.fastjson.JSON", false, cl);
+            Method m = json.getDeclaredMethod("parseObject", String.class, Class.class);
+            xi.hook(m).intercept(chain -> {
+                if (!Config.on(TARGET, K_FASTJSON_VIP, true)) return chain.proceed();
+                Object a0 = chain.getArg(0);
+                if (!(a0 instanceof String)) return chain.proceed();
+                String s0 = (String) a0;
+                String s1 = s0.replace("\"isVip\":0", "\"isVip\":1")
+                              .replace("\"isVip\": 0", "\"isVip\": 1");
+                if (s1.equals(s0)) return chain.proceed();
+                Object[] args = chain.getArgs().toArray();
+                args[0] = s1;
+                return chain.proceed(args);
+            });
+        } catch (Throwable t) {
+            log(xi, "skip fastjson vip : " + t);
+        }
+    }
+
+    // ---------------- 绕过 Root 检测 ----------------
+
+    private static boolean isSuPath(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        return t.equals("su") || t.endsWith("/su") || t.contains("which su")
+                || t.contains("busybox") || t.contains("/magisk") || t.contains("superuser");
+    }
+
+    private static void installRootBypass(final XposedInterface xi, final ClassLoader cl) {
+        try {
+            // File.exists()：su / magisk 路径一律不存在
+            Method exists = java.io.File.class.getDeclaredMethod("exists");
+            xi.hook(exists).intercept(chain -> {
+                if (Config.on(TARGET, K_ROOT, true)) {
+                    Object self = chain.getThisObject();
+                    String path = ((java.io.File) self).getAbsolutePath();
+                    if (isSuPath(path)) return Boolean.FALSE;
+                }
+                return chain.proceed();
+            });
+            // Runtime.exec(String) / exec(String[])：su 命令直接抛 IOException（与未 Root 设备一致）
+            for (Method m : new Method[]{
+                    java.lang.Runtime.class.getDeclaredMethod("exec", String.class),
+                    java.lang.Runtime.class.getDeclaredMethod("exec", String[].class)}) {
+                xi.hook(m).intercept(chain -> {
+                    if (Config.on(TARGET, K_ROOT, true)) {
+                        StringBuilder sb = new StringBuilder();
+                        for (Object a : chain.getArgs()) {
+                            if (a instanceof String[]) { for (String x : (String[]) a) sb.append(x).append(' '); }
+                            else if (a != null) sb.append(a).append(' ');
+                        }
+                        if (isSuPath(sb.toString())) throw new java.io.IOException("Permission denied");
+                    }
+                    return chain.proceed();
+                });
+            }
+            // ProcessBuilder.start()
+            Method start = java.lang.ProcessBuilder.class.getDeclaredMethod("start");
+            xi.hook(start).intercept(chain -> {
+                if (Config.on(TARGET, K_ROOT, true)) {
+                    Object self = chain.getThisObject();
+                    java.util.List<String> cmd = ((java.lang.ProcessBuilder) self).command();
+                    StringBuilder sb = new StringBuilder();
+                    if (cmd != null) for (String x : cmd) sb.append(x).append(' ');
+                    if (isSuPath(sb.toString())) throw new java.io.IOException("Permission denied");
+                }
+                return chain.proceed();
+            });
+        } catch (Throwable t) {
+            log(xi, "skip root bypass : " + t);
+        }
+    }
+
     // ---------------- 会员卡 UI ----------------
 
     private static void installVipUi(final XposedInterface xi, final ClassLoader cl) {
@@ -422,6 +565,12 @@ public final class BiubiuHooks {
                     "开屏直接跳主页、插屏/信息流场景关闭", "广告", false, false),
             new HookFeature(K_AUTO_SKIP, "激励视频一键直领",
                     "点看广告不弹广告直接上报领奖；关闭后回落为3秒自动跳过", "广告", false, false),
+            new HookFeature(K_H5_FREE, "免广告领时长（H5 注入）",
+                    "在「我的加速时长」页把倒计时清零并写白名单 cookie，点领取直接到账，不走原生广告", "加速", false, false),
+            new HookFeature(K_FASTJSON_VIP, "本地 VIP 标记",
+                    "接口返回里的 isVip:0 改成 1，App 按 VIP 处理开屏等逻辑", "显示", false, false),
+            new HookFeature(K_ROOT, "绕过 Root 检测",
+                    "su / magisk 路径探测返回不存在，su 命令执行抛权限错误", "高级", false, false),
             new HookFeature(K_VIP_UI, "会员卡显示",
                     "我的页显示手机端 VIP 卡，到期 2099-09-09；已有卡则统一到期时间（仅显示，不影响服务端）", "显示", false, false)
     );
