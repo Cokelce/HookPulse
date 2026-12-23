@@ -376,15 +376,9 @@ private fun HomeScreen(
             }
 
             var showExt by remember { mutableStateOf(false) }
-            // stats
+            // stats：三张卡一排
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 StatCard("已启用应用", "$enabledApps / ${targets.size}", Modifier.weight(1f))
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            // 更新与拓展：各占整行，避免三张卡并排把内容挤成竖条
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 UpdateCheckCard(Modifier.weight(1f))
                 ExtEntryCard(Modifier.weight(1f)) { showExt = true }
             }
@@ -449,7 +443,8 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
     Card(modifier = modifier) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text(label, fontSize = 11.sp, color = cs.onSurfaceVariantSummary)
-            Text(value, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = cs.onSurface)
+            Spacer(Modifier.height(2.dp))
+            Text(value, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = cs.onSurface)
         }
     }
 }
@@ -570,7 +565,10 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
                 body = relBody
                 apkUrl = apk
                 tagName = tag
-                if (newState != "has_new") {
+                if (newState == "has_new") {
+                    // 有新版本：直接弹出更新弹窗
+                    showDetail = true
+                } else {
                     android.widget.Toast.makeText(c, text, android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
@@ -579,44 +577,21 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
 
     Card(modifier = modifier.clickable { runCheck() }) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text("检查更新", fontSize = 11.sp, color = cs.onSurfaceVariantSummary)
+            Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("检查更新", fontSize = 11.sp, color = cs.onSurfaceVariantSummary)
-                Spacer(Modifier.width(6.dp))
                 Text(
                     when {
                         checking -> "检查中…"
                         state == "has_new" -> "有新版本"
-                        state == "latest" -> "已是最新"
-                        else -> "点击检查"
+                        else -> "v" + currentVersionName(c)
                     },
-                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = if (state == "has_new") Color(0xFF0F7647) else Color(0xFF4F46E5),
                 )
                 Spacer(Modifier.width(4.dp))
                 Text("›", fontSize = 15.sp, color = Color(0xFF4F46E5), fontWeight = FontWeight.Bold)
-            }
-            if (state == "has_new") {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    ellipsis(releaseSummary(body), 36),
-                    fontSize = 10.sp,
-                    color = cs.onSurfaceVariantSummary,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "发现 " + tagName.ifBlank { "新版本" },
-                    fontSize = 11.sp,
-                    color = Color(0xFF4F46E5),
-                    modifier = Modifier.clickable { showDetail = true },
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "查看更新说明与下载",
-                    fontSize = 10.sp,
-                    color = cs.onSurfaceVariantSummary,
-                )
-            } else {
-                Text("v" + currentVersionName(c), fontSize = 10.sp, color = cs.onSurfaceVariantSummary)
             }
         }
     }
@@ -677,44 +652,60 @@ private fun UpdateDetailDialog(
     val cs = MiuixTheme.colorScheme
     Dialog(onDismissRequest = onDismiss) {
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(18.dp)) {
-                Text(
-                    "更新说明" + if (tag.isNotBlank()) " · " + tag else "",
-                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(10.dp))
+            Column {
+                // 顶部插画区（用模块图标代替火箭插画）
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState())
+                        .height(120.dp)
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(Color(0xFFDBE7FF), Color(0xFFF3F6FF))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        plainReleaseText(body),
-                        fontSize = 12.sp,
-                        color = cs.onSurfaceVariantSummary,
-                    )
+                    Text("🚀", fontSize = 44.sp)
                 }
-                Spacer(Modifier.height(12.dp))
-                if (apkUrl.isNotBlank()) {
+                Column(Modifier.padding(18.dp)) {
                     Text(
-                        apkUrl,
-                        fontSize = 10.sp,
-                        color = Color(0xFF4F46E5),
-                        modifier = Modifier.clickable(onClick = onDownload),
+                        "发现新版本" + if (tag.isNotBlank()) "  " + tag else "",
+                        fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(4.dp))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            plainReleaseText(body),
+                            fontSize = 12.sp,
+                            color = cs.onSurfaceVariantSummary,
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (apkUrl.isNotBlank()) {
+                        Text(
+                            apkUrl,
+                            fontSize = 10.sp,
+                            color = cs.onSurfaceVariantSummary,
+                            modifier = Modifier.clickable(onClick = onDownload),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
                     Button(
                         onClick = {
                             onDownload()
                             onDismiss()
                         },
                         enabled = apkUrl.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                    ) { Text("下载") }
-                    TextButton("关闭", onClick = onDismiss, modifier = Modifier.weight(1f))
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("立即升级") }
+                    Spacer(Modifier.height(4.dp))
+                    TextButton("稍后再说", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
@@ -753,6 +744,7 @@ private fun ExtEntryCard(modifier: Modifier = Modifier, onClick: () -> Unit) {
     Card(modifier = modifier.clickable { onClick() }) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text("拓展功能", fontSize = 11.sp, color = cs.onSurfaceVariantSummary)
+            Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("进入", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF4F46E5))
                 Spacer(Modifier.width(4.dp))
