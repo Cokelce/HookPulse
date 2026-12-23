@@ -19,7 +19,7 @@ import java.util.List;
  *  - 会员卡显示：MineUserInfoController.r(UserInfoDTO)，按 memberCards 的
  *    BannerCardDTO.content 分发 mobileMember / pcMember
  *  - 插屏广告开关：ic/a.j()（AdShowRuleResolver.n 场景闸门）
- *  - 免广告领时长：WebView.loadUrl 命中 speedup 页 → 注入 JS 清零倒计时 + 白名单 cookie
+ *  - 免广告领时长 / 去开屏(isVip) / Root 绕过：由 HookVip 模块负责，本模块不再重复实现
  *  - 开屏广告：GMSplashFragment.closeSplash -> closeSplash(true)
  */
 public final class BiubiuHooks {
@@ -30,9 +30,6 @@ public final class BiubiuHooks {
     static final String K_DURATION = "bb_duration_unlock";
     static final String K_ADS = "bb_block_ads";
     static final String K_VIP_UI = "bb_vip_ui";
-    static final String K_H5_FREE = "bb_h5_free_time";
-    static final String K_FASTJSON_VIP = "bb_fastjson_vip";
-    static final String K_ROOT = "bb_root_bypass";
 
     /** 会员卡到期时间戳：2099-09-09 00:00:00 UTC+8。 */
     static final long VIP_EXPIRE_2099 = 4092566400000L;
@@ -47,9 +44,6 @@ public final class BiubiuHooks {
         installDurationUnlock(xi, cl);
         installAdBlocking(xi, cl);
         installVipUi(xi, cl);
-        installH5FreeTime(xi, cl);
-        installFastjsonVip(xi, cl);
-        installRootBypass(xi, cl);
     }
 
     // ---------------- 加速时长解锁 ----------------
@@ -139,163 +133,6 @@ public final class BiubiuHooks {
             });
         } catch (Throwable t) {
             log(xi, "skip splash hook : " + t);
-        }
-    }
-
-    // ---------------- 免广告领时长（H5 注入，主方案） ----------------
-
-    /** 注入到「我的加速时长」页的 JS：倒计时全 0 + 写白名单 cookie。 */
-    private static final String H5_JS = "(function(){" +
-            "if(window.__hookpulse_free_time)return;window.__hookpulse_free_time=1;" +
-            "function apply(v){try{" +
-            "Object.defineProperty(v.constructor.prototype,'videoDuractionCDTime'," +
-            "{get:function(){return [0,0,0,0,0,0,0,0,0];},enumerable:false,configurable:true});" +
-            "v.$forceUpdate();" +
-            "var id=v.author&&v.author.biubiuId;" +
-            "if(id){var d=new Date();d.setDate(d.getDate()+365);" +
-            "document.cookie='x_white_uid=uid_'+id+'; expires='+d.toUTCString()+'; path=/';}" +
-            "try{NativeApp.callNative('msg_common_toast',{message:'HookPulse 已解锁领时长',type:1},function(){});}catch(e){}" +
-            "return true;}catch(e){return false;}}" +
-            "var tries=0;var t=setInterval(function(){tries++;" +
-            "var el=document.querySelector('.speedupVideoBox');" +
-            "if(el&&el.__vue__&&apply(el.__vue__)){clearInterval(t);return;}" +
-            "var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var v=all[i].__vue__;" +
-            "if(v&&('videoDuractionCDTime' in v)){if(apply(v)){clearInterval(t);return;}}}" +
-            "if(tries>80)clearInterval(t);},500);" +
-            "})();";
-
-    private static void installH5FreeTime(final XposedInterface xi, final ClassLoader cl) {
-        // 对方模块验证过的挂点：UC 内核页面加载完成回调，直接拿到 WebView 实例
-        try {
-            Class<?> client = Class.forName("com.r2.diablo.base.webview.DiabloUCWebViewClient", false, cl);
-            Class<?> ucWv = Class.forName("com.uc.webview.export.WebView", false, cl);
-            Method m = client.getDeclaredMethod("onPageFinished", ucWv, String.class);
-            xi.hook(m).intercept(chain -> {
-                Object r = chain.proceed();
-                injectIfBiubiuPage(chain.getArg(0), chain.getArg(1));
-                return r;
-            });
-        } catch (Throwable t) {
-            log(xi, "skip DiabloUCWebViewClient.onPageFinished : " + t);
-        }
-        // 兜底：UC 内核 / 系统 WebView 的 loadUrl
-        hookLoadUrl(xi, cl, "com.uc.webview.export.WebView");
-        hookLoadUrl(xi, cl, "android.webkit.WebView");
-    }
-
-    private static void hookLoadUrl(XposedInterface xi, ClassLoader cl, String cls) {
-        try {
-            Class<?> wv = Class.forName(cls, false, cl);
-            for (Method m : new Method[]{
-                    wv.getMethod("loadUrl", String.class),
-                    wv.getMethod("loadUrl", String.class, java.util.Map.class)}) {
-                xi.hook(m).intercept(chain -> {
-                    Object r = chain.proceed();
-                    injectIfBiubiuPage(chain.getThisObject(), chain.getArg(0));
-                    return r;
-                });
-            }
-        } catch (Throwable t) {
-            log(xi, "skip loadUrl hook " + cls + " : " + t);
-        }
-    }
-
-    /** 命中 biubiu001.com/speedup 页就注入；JS 自己轮询等 Vue 实例出现。 */
-    private static void injectIfBiubiuPage(final Object webView, Object urlObj) {
-        try {
-            if (!Config.on(TARGET, K_H5_FREE, true)) return;
-            if (webView == null || !(urlObj instanceof String)) return;
-            String url = (String) urlObj;
-            if (!url.contains("biubiu001.com") || !url.contains("speedup")) return;
-            final Method eval = webView.getClass().getMethod("evaluateJavascript",
-                    String.class, android.webkit.ValueCallback.class);
-            android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
-            long[] delays = {300L, 1500L, 3500L, 6000L};
-            for (long d : delays) {
-                h.postDelayed(() -> {
-                    try { eval.invoke(webView, H5_JS, (Object) null); } catch (Throwable ignored) {}
-                }, d);
-            }
-            log(null, "H5 free-time injected for " + url);
-        } catch (Throwable t) {
-            log(null, "H5 inject failed: " + t);
-        }
-    }
-
-    // ---------------- 本地 VIP 标记（fastjson 文本替换） ----------------
-
-    private static void installFastjsonVip(final XposedInterface xi, final ClassLoader cl) {
-        try {
-            Class<?> json = Class.forName("com.alibaba.fastjson.JSON", false, cl);
-            Method m = json.getDeclaredMethod("parseObject", String.class, Class.class);
-            xi.hook(m).intercept(chain -> {
-                if (!Config.on(TARGET, K_FASTJSON_VIP, true)) return chain.proceed();
-                Object a0 = chain.getArg(0);
-                if (!(a0 instanceof String)) return chain.proceed();
-                String s0 = (String) a0;
-                String s1 = s0.replace("\"isVip\":0", "\"isVip\":1")
-                              .replace("\"isVip\": 0", "\"isVip\": 1");
-                if (s1.equals(s0)) return chain.proceed();
-                Object[] args = chain.getArgs().toArray();
-                args[0] = s1;
-                return chain.proceed(args);
-            });
-        } catch (Throwable t) {
-            log(xi, "skip fastjson vip : " + t);
-        }
-    }
-
-    // ---------------- 绕过 Root 检测 ----------------
-
-    private static boolean isSuPath(String s) {
-        if (s == null) return false;
-        String t = s.trim();
-        return t.equals("su") || t.endsWith("/su") || t.contains("which su")
-                || t.contains("busybox") || t.contains("/magisk") || t.contains("superuser");
-    }
-
-    private static void installRootBypass(final XposedInterface xi, final ClassLoader cl) {
-        try {
-            // File.exists()：su / magisk 路径一律不存在
-            Method exists = java.io.File.class.getDeclaredMethod("exists");
-            xi.hook(exists).intercept(chain -> {
-                if (Config.on(TARGET, K_ROOT, true)) {
-                    Object self = chain.getThisObject();
-                    String path = ((java.io.File) self).getAbsolutePath();
-                    if (isSuPath(path)) return Boolean.FALSE;
-                }
-                return chain.proceed();
-            });
-            // Runtime.exec(String) / exec(String[])：su 命令直接抛 IOException（与未 Root 设备一致）
-            for (Method m : new Method[]{
-                    java.lang.Runtime.class.getDeclaredMethod("exec", String.class),
-                    java.lang.Runtime.class.getDeclaredMethod("exec", String[].class)}) {
-                xi.hook(m).intercept(chain -> {
-                    if (Config.on(TARGET, K_ROOT, true)) {
-                        StringBuilder sb = new StringBuilder();
-                        for (Object a : chain.getArgs()) {
-                            if (a instanceof String[]) { for (String x : (String[]) a) sb.append(x).append(' '); }
-                            else if (a != null) sb.append(a).append(' ');
-                        }
-                        if (isSuPath(sb.toString())) throw new java.io.IOException("Permission denied");
-                    }
-                    return chain.proceed();
-                });
-            }
-            // ProcessBuilder.start()
-            Method start = java.lang.ProcessBuilder.class.getDeclaredMethod("start");
-            xi.hook(start).intercept(chain -> {
-                if (Config.on(TARGET, K_ROOT, true)) {
-                    Object self = chain.getThisObject();
-                    java.util.List<String> cmd = ((java.lang.ProcessBuilder) self).command();
-                    StringBuilder sb = new StringBuilder();
-                    if (cmd != null) for (String x : cmd) sb.append(x).append(' ');
-                    if (isSuPath(sb.toString())) throw new java.io.IOException("Permission denied");
-                }
-                return chain.proceed();
-            });
-        } catch (Throwable t) {
-            log(xi, "skip root bypass : " + t);
         }
     }
 
@@ -466,12 +303,6 @@ public final class BiubiuHooks {
                     "时长校验全部通过（canSpeedup=true、余量 30 万秒），低时长弹窗隐藏，游客可用", "加速", false, false),
             new HookFeature(K_ADS, "屏蔽广告",
                     "开屏直接跳主页、插屏/信息流场景关闭", "广告", false, false),
-            new HookFeature(K_H5_FREE, "免广告领时长（H5 注入）",
-                    "在「我的加速时长」页把倒计时清零并写白名单 cookie，点领取直接到账，不走原生广告", "加速", false, false),
-            new HookFeature(K_FASTJSON_VIP, "本地 VIP 标记",
-                    "接口返回里的 isVip:0 改成 1，App 按 VIP 处理开屏等逻辑", "显示", false, false),
-            new HookFeature(K_ROOT, "绕过 Root 检测",
-                    "su / magisk 路径探测返回不存在，su 命令执行抛权限错误", "高级", false, false),
             new HookFeature(K_VIP_UI, "会员卡显示",
                     "我的页显示手机端 VIP 卡，到期 2099-09-09；已有卡则统一到期时间（仅显示，不影响服务端）", "显示", false, false)
     );
