@@ -510,6 +510,8 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
     val prefs = remember { c.getSharedPreferences("update", Context.MODE_PRIVATE) }
     var state by remember { mutableStateOf(prefs.getString("last_state", "") ?: "") }
     var checking by remember { mutableStateOf(false) }
+    var body by remember { mutableStateOf(prefs.getString("last_body", "") ?: "") }
+    var apkUrl by remember { mutableStateOf(prefs.getString("last_apk_url", "") ?: "") }
 
     fun runCheck() {
         if (checking) return
@@ -521,12 +523,14 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
             var newState = "latest"
             var apk = ""
             var page = ""
+            var relBody = ""
             try {
                 val r = UpdateChecker.checkGithub(repo.trim())
                 if (r == null) {
                     text = "检查失败：仓库不存在或无 Releases"
                 } else {
                     val tag = r[0]; apk = r[1]; page = r[3]
+                    relBody = r[2]
                     val cur = try {
                         val pi = c.packageManager.getPackageInfo(c.packageName, 0)
                         if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt() else pi.versionCode
@@ -547,20 +551,14 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
                 .putString("last_state", newState)
                 .putString("last_apk_url", apk)
                 .putString("last_repo_url", page)
+                .putString("last_body", relBody)
                 .apply()
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 checking = false
                 state = newState
-                if (newState == "has_new") {
-                    val target = apk.ifBlank { page }
-                    try {
-                        val i = Intent(Intent.ACTION_VIEW, Uri.parse(target))
-                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        c.startActivity(i)
-                    } catch (t: Throwable) {
-                        android.widget.Toast.makeText(c, text, android.widget.Toast.LENGTH_LONG).show()
-                    }
-                } else {
+                body = relBody
+                apkUrl = apk
+                if (newState != "has_new") {
                     android.widget.Toast.makeText(c, text, android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
@@ -585,13 +583,55 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
                 Text("›", fontSize = 15.sp, color = Color(0xFF4F46E5), fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(6.dp))
-            Text(
-                "仓库：" + UpdateChecker.DEFAULT_REPO,
-                fontSize = 10.sp,
-                color = cs.onSurfaceVariantSummary,
-            )
+            if (state == "has_new") {
+                Text(
+                    ellipsis(body.ifBlank { "（该版本未提供更新说明）" }, 400),
+                    fontSize = 11.sp,
+                    color = cs.onSurfaceVariantSummary,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    apkUrl.ifBlank { "无下载地址" }.let {
+                        if (it.length > 60) it.take(57) + "…" else it
+                    },
+                    fontSize = 11.sp,
+                    color = Color(0xFF4F46E5),
+                    modifier = Modifier.clickable(enabled = apkUrl.isNotBlank()) {
+                        if (apkUrl.isNotBlank()) openInBrowser(c, apkUrl)
+                    },
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "点击地址自动下载 APK",
+                    fontSize = 10.sp,
+                    color = cs.onSurfaceVariantSummary,
+                )
+            } else {
+                Text(
+                    "仓库：" + UpdateChecker.DEFAULT_REPO,
+                    fontSize = 10.sp,
+                    color = cs.onSurfaceVariantSummary,
+                )
+            }
         }
     }
+}
+
+/** 用系统 DownloadManager 下载 APK；失败时退化到浏览器打开。 */
+private fun openInBrowser(c: Context, url: String) {
+    try {
+        val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        c.startActivity(i)
+    } catch (t: Throwable) {
+        android.widget.Toast.makeText(c, "无法打开下载地址", android.widget.Toast.LENGTH_LONG).show()
+    }
+}
+
+/** 截断长文本并加省略号。 */
+private fun ellipsis(s: String, max: Int): String {
+    if (s.length <= max) return s
+    return s.take(max - 1).trimEnd() + "…"
 }
 
 /** 读取当前安装包的 versionName。 */
