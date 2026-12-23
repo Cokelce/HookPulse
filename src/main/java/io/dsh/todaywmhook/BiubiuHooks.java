@@ -149,20 +149,29 @@ public final class BiubiuHooks {
     // ---------- 1. 免广告领时长：H5 注入 ----------
     // HookVip 挂点：DiabloUCWebViewClient.onPageFinished(UC WebView, String)
     // 命中 m.biubiu001.com/speedup/* 页即注入 JS：倒计时清零 + x_white_uid 白名单 cookie
+    // 页面逻辑（speedup/myV3 实际加载 MyV4 bundle）：
+    //   点领取 -> refresh() 重新拉配置 -> openBackupAd ? (备用页 + videoReport 领奖) : 原生广告
+    //   openBackupAd 由服务端按 x_white_uid cookie 判定；接口在 member.biubiu001.com，
+    //   所以 cookie 必须带 domain=.biubiu001.com 才能随请求发出去。
+    //   页面在 onBiubiuIdChange 时会把 cookie 重写成 notuid，这里持续重设 3 分钟兜底。
     private static final String H5_JS = "(function(){" +
             "if(window.__hookpulse_free_time)return;window.__hookpulse_free_time=1;" +
-            "function getTargetVue(){var el=document.querySelector('.speedupVideoBox');" +
-            "if(el&&el.__vue__)return el.__vue__;" +
-            "var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){if(all[i].__vue__&&('videoDuractionCDTime' in all[i].__vue__))return all[i].__vue__;}" +
-            "return null;}" +
-            "var tries=0;var t=setInterval(function(){tries++;var v=getTargetVue();if(!v){if(tries>80)clearInterval(t);return;}" +
-            "clearInterval(t);try{" +
-            "Object.defineProperty(v.constructor.prototype,'videoDuractionCDTime'," +
-            "{get:function(){return [0,0,0,0,0,0,0,0,0];},enumerable:false,configurable:true});" +
-            "v.$forceUpdate();const date=new Date();date.setDate(date.getDate()+365);" +
-            "document.cookie='x_white_uid=uid_'+v.author.biubiuId+'; expires='+date.toUTCString();" +
-            "NativeApp.callNative('msg_common_toast',{message:'HookPulse已注入',type:1},function(){});" +
-            "}catch(e){}},500);" +
+            "function setCookie(v){try{var d=new Date();d.setDate(d.getDate()+365);" +
+            "document.cookie='x_white_uid=uid_'+v+'; expires='+d.toUTCString()+'; path=/; domain=.biubiu001.com';" +
+            "document.cookie='x_white_uid=uid_'+v+'; expires='+d.toUTCString()+'; path=/';}catch(e){}}" +
+            "function findVue(){var el=document.querySelector('.speedupVideoBox');if(el&&el.__vue__)return el.__vue__;" +
+            "var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){if(all[i].__vue__&&('videoDuractionCDTime' in all[i].__vue__))return all[i].__vue__;}return null;}" +
+            "var uid='';var tries=0;var t=setInterval(function(){tries++;var v=findVue();" +
+            "if(v){try{if(!uid&&v.author&&v.author.biubiuId)uid=String(v.author.biubiuId);}catch(e){}" +
+            "try{Object.defineProperty(v.constructor.prototype,'videoDuractionCDTime'," +
+            "{get:function(){return [0,0,0,0,0,0,0,0,0];},enumerable:false,configurable:true});v.$forceUpdate();}catch(e){}}" +
+            "if(!uid&&v&&v.biubiuId)uid=String(v.biubiuId);" +
+            "if(uid){setCookie(uid);clearInterval(t);" +
+            "try{NativeApp.callNative('msg_common_toast',{message:'HookPulse 已解锁领时长',type:1},function(){});}catch(e){}" +
+            "var n=0;var k=setInterval(function(){n++;setCookie(uid);if(n>600)clearInterval(k);},300);" +
+            "return;}" +
+            "if(tries>120)clearInterval(t);},500);" +
+            "document.addEventListener('click',function(){if(uid)setCookie(uid);},true);" +
             "})();";
 
     private static void installH5FreeTime(final XposedInterface xi, final ClassLoader cl) {
