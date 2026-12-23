@@ -48,7 +48,7 @@ public final class Config {
 
     /** 目标进程内读取某功能开关（受总开关约束）。 */
     public static boolean on(String pkg, String key, boolean def) {
-        if (!getRaw(pkg, MASTER, true)) return false;
+        if (!getRaw(pkg, MASTER, false)) return false;
         return getRaw(pkg, key, def);
     }
 

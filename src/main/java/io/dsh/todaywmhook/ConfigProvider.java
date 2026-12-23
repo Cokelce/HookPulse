@@ -81,7 +81,7 @@ public class ConfigProvider extends ContentProvider {
             for (HookTarget t : all) {
                 SharedPreferences p = prefs(t.pkg);
                 out.putBoolean(t.pkg + "/" + Config.MASTER,
-                        p == null || p.getBoolean(Config.MASTER, true));
+                        p == null || p.getBoolean(Config.MASTER, false));
                 for (HookFeature f : t.features) {
                     out.putBoolean(t.pkg + "/" + f.key,
                             p == null || p.getBoolean(f.key, f.defOn));

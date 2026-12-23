@@ -369,12 +369,12 @@ public final class BiubiuHooks {
     /** 设置页展示用。 */
     static final List<HookFeature> FEATURES = Arrays.asList(
             new HookFeature(K_DURATION, "加速时长解锁",
-                    "时长校验全部通过（canSpeedup=true、余量 30 万秒），低时长弹窗隐藏，游客可用", "加速", false, true),
+                    "时长校验全部通过（canSpeedup=true、余量 30 万秒），低时长弹窗隐藏，游客可用", "加速", false, false),
             new HookFeature(K_ADS, "屏蔽广告",
-                    "开屏直接跳主页、插屏/信息流场景关闭", "广告", false, true),
+                    "开屏直接跳主页、插屏/信息流场景关闭", "广告", false, false),
             new HookFeature(K_AUTO_SKIP, "激励视频一键直领",
-                    "点看广告不弹广告直接上报领奖；关闭后回落为3秒自动跳过", "广告", false, true),
+                    "点看广告不弹广告直接上报领奖；关闭后回落为3秒自动跳过", "广告", false, false),
             new HookFeature(K_VIP_UI, "会员卡显示",
-                    "我的页显示手机端 VIP 卡，到期 2099-09-09；已有卡则统一到期时间（仅显示，不影响服务端）", "显示", false, true)
+                    "我的页显示手机端 VIP 卡，到期 2099-09-09；已有卡则统一到期时间（仅显示，不影响服务端）", "显示", false, false)
     );
 }

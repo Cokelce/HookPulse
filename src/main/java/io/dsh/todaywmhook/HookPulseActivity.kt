@@ -300,7 +300,7 @@ private fun HomeScreen(
     var totalFeatures = 0
     for (t in targets) {
         val p = prefsFor(c, t.pkg)
-        val master = p.getBoolean(Config.MASTER, true)
+        val master = p.getBoolean(Config.MASTER, false)
         if (master) enabledApps++
         for (f in t.features) {
             totalFeatures++
@@ -409,7 +409,7 @@ private fun HomeScreen(
             val q = state.search.trim().lowercase()
             val list = targets.filter { t ->
                 val p = prefsFor(c, t.pkg)
-                val master = p.getBoolean(Config.MASTER, true)
+                val master = p.getBoolean(Config.MASTER, false)
                 val injectedNow = XposedBridge.running(t.pkg)
                 val okFilter = when (state.filter) {
                     "enabled" -> master
@@ -647,8 +647,7 @@ private fun AppCard(target: HookTarget, onOpen: (String) -> Unit, onTick: () -> 
     val c = currentContext()
     val cs = MiuixTheme.colorScheme
     val prefs = prefsFor(c, target.pkg)
-    var master by remember(target.pkg) { mutableStateOf(prefs.getBoolean(Config.MASTER, true)) }
-    var hint by remember { mutableStateOf(false) }
+    var master by remember(target.pkg) { mutableStateOf(prefs.getBoolean(Config.MASTER, false)) }
     val onCount = target.features.count { prefs.getBoolean(it.key, it.defOn) }
 
     Card(
@@ -678,21 +677,29 @@ private fun AppCard(target: HookTarget, onOpen: (String) -> Unit, onTick: () -> 
             Switch(
                 checked = master,
                 onCheckedChange = { v ->
-                    if (v) {
-                        val scoped = XposedBridge.inScope(target.pkg)
-                        if (scoped == null || !scoped) hint = true
-                    }
                     master = v
                     prefs.edit().putBoolean(Config.MASTER, v).apply()
+                    if (v) autoRequestScope(c, target)
                     onTick()
                 },
             )
         }
     }
+}
 
-    if (hint) {
-        ScopeHintDialog(target, onDismiss = { hint = false })
+/** 打开应用开关时自动向 LSPosed 申请作用域。 */
+private fun autoRequestScope(ctx: Context, target: HookTarget) {
+    val scoped = XposedBridge.inScope(target.pkg)
+    if (scoped == true) return
+    if (!XposedBridge.active()) {
+        Toast.makeText(ctx, "未连接 LSPosed，请先在 LSPosed 中启用本模块", Toast.LENGTH_LONG).show()
+        return
     }
+    XposedBridge.requestScope(
+        target.pkg,
+        { Toast.makeText(ctx, "已为「${target.name}」申请作用域，强停该应用后生效", Toast.LENGTH_SHORT).show() },
+        { msg -> Toast.makeText(ctx, "申请作用域失败：$msg", Toast.LENGTH_LONG).show() },
+    )
 }
 
 @Composable
@@ -759,7 +766,7 @@ private fun DetailScreen(
     val c = currentContext()
     val cs = MiuixTheme.colorScheme
     val prefs = prefsFor(c, target.pkg)
-    var master by remember(target.pkg) { mutableStateOf(prefs.getBoolean(Config.MASTER, true)) }
+    var master by remember(target.pkg) { mutableStateOf(prefs.getBoolean(Config.MASTER, false)) }
     var refresh by remember { mutableStateOf(0) }
     val detailCtx = currentContext()
 
@@ -812,6 +819,7 @@ private fun DetailScreen(
                             onCheckedChange = {
                                 master = it
                                 prefs.edit().putBoolean(Config.MASTER, it).apply()
+                                if (it) autoRequestScope(c, target)
                                 onTick()
                             },
                         )
