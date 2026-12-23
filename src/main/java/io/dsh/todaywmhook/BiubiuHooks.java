@@ -231,11 +231,45 @@ public final class BiubiuHooks {
             Method m = cb.getDeclaredMethod("success");
             xi.hook(m).intercept(chain -> {
                 if (!Config.on(TARGET, K_NATIVE_CLAIM, true)) return chain.proceed();
+                toast("[HP] 广告已加载，拦截起播→上报领奖");
                 claimAndClose(xi, getField(chain.getThisObject(), "b"));
                 return null;
             });
+            Method fail = cb.getDeclaredMethod("fail", int.class, String.class);
+            xi.hook(fail).intercept(chain -> {
+                if (Config.on(TARGET, K_NATIVE_CLAIM, true)) {
+                    toast("[HP] 广告加载失败 code=" + chain.getArg(0) + " msg=" + chain.getArg(1));
+                }
+                return chain.proceed();
+            });
         } catch (Throwable t) {
             log(xi, "skip a$b.success : " + t);
+        }
+        // 诊断：state 通知 / 上报响应 / 上报失败
+        try {
+            Class<?> imp = Class.forName("com.njh.ping.ad.rewardvideo.i", false, cl);
+            Method q = imp.getDeclaredMethod("q", int.class, Object.class);
+            xi.hook(q).intercept(chain -> {
+                toast("[HP] 通知页面 state=" + chain.getArg(0));
+                return chain.proceed();
+            });
+            Class<?> cb2 = Class.forName("com.njh.ping.ad.rewardvideo.i$b", false, cl);
+            for (Method md : cb2.getDeclaredMethods()) {
+                if (md.getName().equals("a")) {
+                    xi.hook(md).intercept(chain -> {
+                        Object r = chain.proceed();
+                        try { toast("[HP] 上报响应: " + String.valueOf(chain.getArg(0)).substring(0, Math.min(160, String.valueOf(chain.getArg(0)).length()))); } catch (Throwable ignored) {}
+                        return r;
+                    });
+                } else if (md.getName().equals("onError")) {
+                    xi.hook(md).intercept(chain -> {
+                        toast("[HP] 上报失败 code=" + chain.getArg(0) + " msg=" + chain.getArg(1));
+                        return chain.proceed();
+                    });
+                }
+            }
+        } catch (Throwable t) {
+            log(xi, "skip claim diagnostics : " + t);
         }
         try {
             Class<?> at = Class.forName("com.anythink.rewardvideo.api.ATRewardVideoAd", false, cl);
@@ -293,6 +327,7 @@ public final class BiubiuHooks {
                 }
             }
             log(xi, "claim sent: bizKey=" + bizKey + " scene=" + scene);
+            toast("[HP] 已上报 bizKey=" + bizKey);
         } catch (Throwable t) {
             log(xi, "claim failed: " + t);
         }
@@ -517,6 +552,25 @@ public final class BiubiuHooks {
         java.lang.reflect.Field fl = o.getClass().getDeclaredField(f);
         fl.setAccessible(true);
         fl.setLong(o, v);
+    }
+
+    private static void toast(final String msg) {
+        try {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                try {
+                    android.widget.Toast.makeText(
+                            (android.content.Context) currentApp(), msg, android.widget.Toast.LENGTH_LONG).show();
+                } catch (Throwable ignored) {}
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private static Object currentApp() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object thread = at.getMethod("currentActivityThread").invoke(null);
+            return at.getMethod("currentApplication").invoke(thread);
+        } catch (Throwable t) { return null; }
     }
 
     private static void log(XposedInterface xi, String msg) {
