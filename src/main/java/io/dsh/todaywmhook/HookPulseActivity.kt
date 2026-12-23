@@ -378,6 +378,12 @@ private fun HomeScreen(
             // stats
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 StatCard("已启用应用", "$enabledApps / ${targets.size}", Modifier.weight(1f))
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // 更新与拓展：各占整行，避免三张卡并排把内容挤成竖条
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 UpdateCheckCard(Modifier.weight(1f))
                 ExtEntryCard(Modifier.weight(1f)) { showExt = true }
             }
@@ -567,8 +573,9 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
 
     Card(modifier = modifier.clickable { runCheck() }) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Text("检查更新", fontSize = 11.sp, color = cs.onSurfaceVariantSummary)
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("检查更新", fontSize = 11.sp, color = cs.onSurfaceVariantSummary)
+                Spacer(Modifier.width(6.dp))
                 Text(
                     when {
                         checking -> "检查中…"
@@ -607,11 +614,7 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
                     color = cs.onSurfaceVariantSummary,
                 )
             } else {
-                Text(
-                    "仓库：" + UpdateChecker.DEFAULT_REPO,
-                    fontSize = 10.sp,
-                    color = cs.onSurfaceVariantSummary,
-                )
+                Text("v" + currentVersionName(c), fontSize = 10.sp, color = cs.onSurfaceVariantSummary)
             }
         }
     }
