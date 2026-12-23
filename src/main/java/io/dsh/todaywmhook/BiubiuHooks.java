@@ -147,53 +147,73 @@ public final class BiubiuHooks {
     /** 注入到「我的加速时长」页的 JS：倒计时全 0 + 写白名单 cookie。 */
     private static final String H5_JS = "(function(){" +
             "if(window.__hookpulse_free_time)return;window.__hookpulse_free_time=1;" +
-            "var tries=0;var t=setInterval(function(){tries++;" +
-            "var el=document.querySelector('.speedupVideoBox');" +
-            "if(el&&el.__vue__){try{" +
-            "Object.defineProperty(el.__vue__.constructor.prototype,'videoDuractionCDTime'," +
+            "function apply(v){try{" +
+            "Object.defineProperty(v.constructor.prototype,'videoDuractionCDTime'," +
             "{get:function(){return [0,0,0,0,0,0,0,0,0];},enumerable:false,configurable:true});" +
-            "el.__vue__.$forceUpdate();" +
-            "var id=el.__vue__.author&&el.__vue__.author.biubiuId;" +
+            "v.$forceUpdate();" +
+            "var id=v.author&&v.author.biubiuId;" +
             "if(id){var d=new Date();d.setDate(d.getDate()+365);" +
             "document.cookie='x_white_uid=uid_'+id+'; expires='+d.toUTCString()+'; path=/';}" +
             "try{NativeApp.callNative('msg_common_toast',{message:'HookPulse 已解锁领时长',type:1},function(){});}catch(e){}" +
-            "}catch(e){}clearInterval(t);}else if(tries>80){clearInterval(t);}},500);" +
+            "return true;}catch(e){return false;}}" +
+            "var tries=0;var t=setInterval(function(){tries++;" +
+            "var el=document.querySelector('.speedupVideoBox');" +
+            "if(el&&el.__vue__&&apply(el.__vue__)){clearInterval(t);return;}" +
+            "var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var v=all[i].__vue__;" +
+            "if(v&&('videoDuractionCDTime' in v)){if(apply(v)){clearInterval(t);return;}}}" +
+            "if(tries>80)clearInterval(t);},500);" +
             "})();";
 
     private static void installH5FreeTime(final XposedInterface xi, final ClassLoader cl) {
-        // 框架 WebView.loadUrl：命中 biubiu001.com/speedup 页面时，页面加载后注入 JS
+        // 对方模块验证过的挂点：UC 内核页面加载完成回调，直接拿到 WebView 实例
         try {
-            Class<?> wv = Class.forName("android.webkit.WebView", false, cl);
-            Method load1 = wv.getMethod("loadUrl", String.class);
-            xi.hook(load1).intercept(chain -> {
+            Class<?> client = Class.forName("com.r2.diablo.base.webview.DiabloUCWebViewClient", false, cl);
+            Class<?> ucWv = Class.forName("com.uc.webview.export.WebView", false, cl);
+            Method m = client.getDeclaredMethod("onPageFinished", ucWv, String.class);
+            xi.hook(m).intercept(chain -> {
                 Object r = chain.proceed();
-                injectIfSpeedupPage(chain.getThisObject(), chain.getArg(0));
-                return r;
-            });
-            Method load2 = wv.getMethod("loadUrl", String.class, java.util.Map.class);
-            xi.hook(load2).intercept(chain -> {
-                Object r = chain.proceed();
-                injectIfSpeedupPage(chain.getThisObject(), chain.getArg(0));
+                injectIfBiubiuPage(chain.getArg(0), chain.getArg(1));
                 return r;
             });
         } catch (Throwable t) {
-            log(xi, "skip H5 free-time : " + t);
+            log(xi, "skip DiabloUCWebViewClient.onPageFinished : " + t);
+        }
+        // 兜底：UC 内核 / 系统 WebView 的 loadUrl
+        hookLoadUrl(xi, cl, "com.uc.webview.export.WebView");
+        hookLoadUrl(xi, cl, "android.webkit.WebView");
+    }
+
+    private static void hookLoadUrl(XposedInterface xi, ClassLoader cl, String cls) {
+        try {
+            Class<?> wv = Class.forName(cls, false, cl);
+            for (Method m : new Method[]{
+                    wv.getMethod("loadUrl", String.class),
+                    wv.getMethod("loadUrl", String.class, java.util.Map.class)}) {
+                xi.hook(m).intercept(chain -> {
+                    Object r = chain.proceed();
+                    injectIfBiubiuPage(chain.getThisObject(), chain.getArg(0));
+                    return r;
+                });
+            }
+        } catch (Throwable t) {
+            log(xi, "skip loadUrl hook " + cls + " : " + t);
         }
     }
 
-    private static void injectIfSpeedupPage(final Object webView, Object urlObj) {
+    /** 命中 biubiu001.com/speedup 页就注入；JS 自己轮询等 Vue 实例出现。 */
+    private static void injectIfBiubiuPage(final Object webView, Object urlObj) {
         try {
             if (!Config.on(TARGET, K_H5_FREE, true)) return;
-            if (!(urlObj instanceof String)) return;
+            if (webView == null || !(urlObj instanceof String)) return;
             String url = (String) urlObj;
             if (!url.contains("biubiu001.com") || !url.contains("speedup")) return;
-            final android.webkit.WebView w = (android.webkit.WebView) webView;
+            final Method eval = webView.getClass().getMethod("evaluateJavascript",
+                    String.class, android.webkit.ValueCallback.class);
             android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
-            // JS 自带轮询等 Vue 挂载；这里错开三次注入，覆盖首屏/路由切换
-            long[] delays = {600L, 2000L, 4500L};
+            long[] delays = {300L, 1500L, 3500L, 6000L};
             for (long d : delays) {
                 h.postDelayed(() -> {
-                    try { w.evaluateJavascript(H5_JS, null); } catch (Throwable ignored) {}
+                    try { eval.invoke(webView, H5_JS, (Object) null); } catch (Throwable ignored) {}
                 }, d);
             }
             log(null, "H5 free-time injected for " + url);
