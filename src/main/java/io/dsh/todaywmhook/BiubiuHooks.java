@@ -229,19 +229,27 @@ public final class BiubiuHooks {
     }
 
     // ---------- 2. 免广告领时长：原生半截（对应 HookVip 的 auto_handler_reward_ad_video） ----------
-    // HookVip 拦 ATRewardVideoAd.controlShow 不播广告；这里拦更上游的 a$b.success()（所有渠道共用，
-    // 广告加载完即将起播），等效且覆盖穿山甲/广点通/快手/H5 全部渠道；另保留 controlShow 拦截兜底。
-    // 看完上报：i.v(scene, bizKey, 1, null, null) -> AdModel.g -> videoReport -> i$b -> q(1, json)
-    //   -> 给 H5 发 msg_play_ad_video_state{state:1}，页面才会结束"加载中"并刷新时长。
-    //   bizKey 必须取广告对象 wb/i.j()（真实流程如此），取不到再退回 i.b。
+    // 实际链路：a$b.success()（延迟回调，TopOn 广告尚未创建）→ a.l() → rb/d.H() 创建并加载
+    //   ATRewardVideoAd → 加载完成 → show → controlShow。
+    // 所以：success 时只记下加载器并放行；controlShow 时拦截播放，
+    //   用 checkAdStatus().getATTopAdInfo().getShowId() 取真实 showId，
+    //   调 i.c(showId)（= App 在 onReward 里做的事）→ videoReport → i$b → 给 H5 发 state=1。
+    private static java.lang.ref.WeakReference<Object> sPendingLoader = new java.lang.ref.WeakReference<>(null);
+
     private static void installNativeClaim(final XposedInterface xi, final ClassLoader cl) {
         try {
             Class<?> cb = Class.forName("com.njh.ping.ad.rewardvideo.a$b", false, cl);
             Method m = cb.getDeclaredMethod("success");
             xi.hook(m).intercept(chain -> {
                 if (!Config.on(TARGET, K_NATIVE_CLAIM, true)) return chain.proceed();
+                Object loader = getField(chain.getThisObject(), "b");
+                if (loader != null && loader.getClass().getName().equals("rb.d")) {
+                    sPendingLoader = new java.lang.ref.WeakReference<>(loader);
+                    toast("[HP] TopOn 加载器就绪，等待广告对象…");
+                    return chain.proceed();          // 放行：让它去创建/加载 TopOn 广告
+                }
                 toast("[HP] 广告已加载，拦截起播→上报领奖");
-                claimAndClose(xi, getField(chain.getThisObject(), "b"));
+                claimAndClose(xi, loader, null);
                 return null;
             });
             Method fail = cb.getDeclaredMethod("fail", int.class, String.class);
@@ -253,6 +261,33 @@ public final class BiubiuHooks {
             });
         } catch (Throwable t) {
             log(xi, "skip a$b.success : " + t);
+        }
+        // controlShow：TopOn 广告已加载、即将展示 —— 在这里拦
+        try {
+            Class<?> at = Class.forName("com.anythink.rewardvideo.api.ATRewardVideoAd", false, cl);
+            Class<?> cfg = Class.forName("com.anythink.core.api.ATShowConfig", false, cl);
+            Method m = at.getDeclaredMethod("controlShow", android.app.Activity.class, cfg);
+            xi.hook(m).intercept(chain -> {
+                if (!Config.on(TARGET, K_NATIVE_CLAIM, true)) return chain.proceed();
+                Object ad = chain.getThisObject();
+                String showId = null;
+                try {
+                    Object status = ad.getClass().getMethod("checkAdStatus").invoke(ad);
+                    Object info = status.getClass().getMethod("getATTopAdInfo").invoke(status);
+                    if (info != null) {
+                        Object sid = info.getClass().getMethod("getShowId").invoke(info);
+                        if (sid instanceof String) showId = (String) sid;
+                    }
+                } catch (Throwable t) {
+                    toast("[HP] 取 showId 失败: " + t);
+                }
+                Object loader = sPendingLoader.get();
+                toast("[HP] 拦截播放，showId=" + showId);
+                claimAndClose(xi, loader, showId);
+                return null;   // 不播
+            });
+        } catch (Throwable t) {
+            log(xi, "skip controlShow : " + t);
         }
         // 诊断：state 通知 / 上报响应 / 上报失败
         try {
@@ -267,7 +302,7 @@ public final class BiubiuHooks {
                 if (md.getName().equals("a")) {
                     xi.hook(md).intercept(chain -> {
                         Object r = chain.proceed();
-                        try { toast("[HP] 上报响应: " + String.valueOf(chain.getArg(0)).substring(0, Math.min(160, String.valueOf(chain.getArg(0)).length()))); } catch (Throwable ignored) {}
+                        try { String t = String.valueOf(chain.getArg(0)); toast("[HP] 上报响应: " + t.substring(0, Math.min(160, t.length()))); } catch (Throwable ignored) {}
                         return r;
                     });
                 } else if (md.getName().equals("onError")) {
@@ -280,65 +315,57 @@ public final class BiubiuHooks {
         } catch (Throwable t) {
             log(xi, "skip claim diagnostics : " + t);
         }
-        try {
-            Class<?> at = Class.forName("com.anythink.rewardvideo.api.ATRewardVideoAd", false, cl);
-            Class<?> cfg = Class.forName("com.anythink.core.api.ATShowConfig", false, cl);
-            Method m = at.getDeclaredMethod("controlShow", android.app.Activity.class, cfg);
-            xi.hook(m).intercept(chain -> {
-                if (!Config.on(TARGET, K_NATIVE_CLAIM, true)) return chain.proceed();
-                return null;   // 不播
-            });
-        } catch (Throwable t) {
-            log(xi, "skip controlShow : " + t);
-        }
     }
 
-    private static void claimAndClose(XposedInterface xi, Object loader) {
+    /** showId 非空走 App 原生的 i.c(showId)；否则退回 i.v 强制发奖分支。 */
+    private static void claimAndClose(XposedInterface xi, Object loader, String showId) {
         try {
             Object imp = (loader == null) ? null : getField(loader, "g");
-            if (imp == null) { log(xi, "claim: g is null"); return; }
-            // bizKey：广告对象 wb/i.j()，退回 i.b
-            Object bizKey = null;
-            try {
-                Object adInfo = getField(loader, "f");            // wb/a.f : Lwb/i;
-                if (adInfo != null) {
-                    Method j = adInfo.getClass().getMethod("j");
-                    Object v = j.invoke(adInfo);
-                    if (v instanceof String && !((String) v).isEmpty()) bizKey = v;
-                }
-            } catch (Throwable ignored) {}
-            if (bizKey == null) bizKey = getField(imp, "b");
-            // scene：只有空或 "reward_video" 才走 videoReport 分支
-            Object scene = getField(imp, "c");
-            if (!(scene instanceof String) || (!((String) scene).isEmpty() && !"reward_video".equals(scene))) {
-                scene = "";
-            }
+            if (imp == null) { toast("[HP] 找不到任务对象 i"); return; }
             boolean sent = false;
-            for (Method m : imp.getClass().getDeclaredMethods()) {
-                if (!m.getName().equals("v")) continue;
-                Class<?>[] ps = m.getParameterTypes();
-                if (ps.length != 5 || ps[0] != String.class || ps[1] != String.class
-                        || ps[2] != Integer.class || ps[3] != String.class) continue;
-                m.setAccessible(true);
-                m.invoke(imp, scene, bizKey, Integer.valueOf(1), null, null);
-                sent = true;
-                break;
-            }
-            if (!sent) log(xi, "claim: v() not found");
-            try {
-                java.lang.reflect.Field f = imp.getClass().getDeclaredField("i");
-                f.setAccessible(true); f.setBoolean(imp, true);
-            } catch (Throwable ignored) {}
-            for (Method m : imp.getClass().getDeclaredMethods()) {
-                if (m.getName().equals("b") && m.getParameterTypes().length == 1
-                        && m.getParameterTypes()[0] == Boolean.TYPE) {
-                    m.setAccessible(true); m.invoke(imp, Boolean.FALSE); break;
+            if (showId != null && !showId.isEmpty()) {
+                for (Method m : imp.getClass().getDeclaredMethods()) {
+                    if (m.getName().equals("c") && m.getParameterTypes().length == 1
+                            && m.getParameterTypes()[0] == String.class) {
+                        m.setAccessible(true); m.invoke(imp, showId); sent = true; break;
+                    }
                 }
             }
-            log(xi, "claim sent: bizKey=" + bizKey + " scene=" + scene);
-            toast("[HP] 已上报 bizKey=" + bizKey);
+            if (!sent) {
+                Object bizKey = showId;
+                if (bizKey == null) {
+                    try {
+                        Object adInfo = getField(loader, "f");
+                        if (adInfo != null) { Object v = adInfo.getClass().getMethod("j").invoke(adInfo); if (v instanceof String) bizKey = v; }
+                    } catch (Throwable ignored) {}
+                }
+                if (bizKey == null) bizKey = getField(imp, "b");
+                Object scene = getField(imp, "c");
+                if (!(scene instanceof String) || (!((String) scene).isEmpty() && !"reward_video".equals(scene))) scene = "";
+                for (Method m : imp.getClass().getDeclaredMethods()) {
+                    if (!m.getName().equals("v")) continue;
+                    Class<?>[] ps = m.getParameterTypes();
+                    if (ps.length != 5 || ps[0] != String.class || ps[1] != String.class
+                            || ps[2] != Integer.class || ps[3] != String.class) continue;
+                    m.setAccessible(true); m.invoke(imp, scene, bizKey, Integer.valueOf(1), null, null); sent = true; break;
+                }
+            }
+            if (!sent) { toast("[HP] 上报方法未找到"); return; }
+            // 延迟关闭，让 state=1 先于 state=5 到达页面
+            final Object impF = imp;
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                try {
+                    java.lang.reflect.Field f = impF.getClass().getDeclaredField("i"); f.setAccessible(true); f.setBoolean(impF, true);
+                    for (Method m : impF.getClass().getDeclaredMethods()) {
+                        if (m.getName().equals("b") && m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == Boolean.TYPE) {
+                            m.setAccessible(true); m.invoke(impF, Boolean.FALSE); break;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }, 2500L);
+            toast("[HP] 已上报 showId/bizKey=" + showId);
         } catch (Throwable t) {
-            log(xi, "claim failed: " + t);
+            toast("[HP] 上报异常: " + t);
         }
     }
 
