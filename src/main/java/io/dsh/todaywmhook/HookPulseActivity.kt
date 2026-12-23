@@ -447,7 +447,7 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
 }
 
 private object UpdateChecker {
-    const val DEFAULT_REPO = ""
+    const val DEFAULT_REPO = "Cokelce/HookPulse"
 
     /** GitHub Releases 最新版：{owner}/{repo} -> [tag, apkUrl, body, releasePageUrl] 或 null。 */
     fun checkGithub(ownerRepo: String): Array<String>? {
