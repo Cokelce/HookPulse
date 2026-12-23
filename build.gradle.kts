@@ -10,8 +10,8 @@ android {
         applicationId = "io.dsh.todaywmhook"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26
-        versionName = "5.0"
+        versionCode = 28
+        versionName = "5.2"
     }
     buildFeatures {
         buildConfig = true
@@ -40,5 +40,13 @@ dependencies {
 tasks.configureEach {
     if (name.startsWith("check") && name.endsWith("AarMetadata")) {
         enabled = false
+    }
+}
+
+// 关闭 release lint vital（离线环境跑不了 lint）
+android {
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 }

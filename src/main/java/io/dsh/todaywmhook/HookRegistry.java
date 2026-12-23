@@ -23,6 +23,30 @@ public final class HookRegistry {
                     }
                 }
         ));
+        ALL.add(new HookTarget(
+                "biubiu加速器",
+                "com.njh.biubiu",
+                "5.11.1",
+                0xFF2563EB,
+                BiubiuHooks.FEATURES,
+                new HookTarget.Installer() {
+                    @Override public void install(io.github.libxposed.api.XposedInterface xi, ClassLoader cl) {
+                        BiubiuHooks.install(xi, cl);
+                    }
+                }
+        ));
+        ALL.add(new HookTarget(
+                "搜图神器",
+                "com.example.administrator.searchpicturetool",
+                "爱加密壳·运行时hook",
+                0xFF0EA5E9,
+                SoutuHooks.FEATURES,
+                new HookTarget.Installer() {
+                    @Override public void install(io.github.libxposed.api.XposedInterface xi, ClassLoader cl) {
+                        SoutuHooks.install(xi, cl);
+                    }
+                }
+        ));
     }
 
     public static HookTarget find(String pkg) {
