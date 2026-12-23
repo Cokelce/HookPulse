@@ -19,7 +19,7 @@ import java.util.List;
  *  - 会员卡显示：MineUserInfoController.r(UserInfoDTO)，按 memberCards 的
  *    BannerCardDTO.content 分发 mobileMember / pcMember
  *  - 插屏广告开关：ic/a.j()（AdShowRuleResolver.n 场景闸门）
- *  - 激励视频自动跳过：skip/a$b 计时器（前台守卫 + 最少/最长展示秒数）
+ *  - 免广告领时长：WebView.loadUrl 命中 speedup 页 → 注入 JS 清零倒计时 + 白名单 cookie
  *  - 开屏广告：GMSplashFragment.closeSplash -> closeSplash(true)
  */
 public final class BiubiuHooks {
@@ -29,7 +29,6 @@ public final class BiubiuHooks {
 
     static final String K_DURATION = "bb_duration_unlock";
     static final String K_ADS = "bb_block_ads";
-    static final String K_AUTO_SKIP = "bb_reward_auto_skip";
     static final String K_VIP_UI = "bb_vip_ui";
     static final String K_H5_FREE = "bb_h5_free_time";
     static final String K_FASTJSON_VIP = "bb_fastjson_vip";
@@ -47,7 +46,6 @@ public final class BiubiuHooks {
         log(xi, "loaded into " + TARGET + " (pid " + android.os.Process.myPid() + ")");
         installDurationUnlock(xi, cl);
         installAdBlocking(xi, cl);
-        installRewardAutoSkip(xi, cl);
         installVipUi(xi, cl);
         installH5FreeTime(xi, cl);
         installFastjsonVip(xi, cl);
@@ -141,121 +139,6 @@ public final class BiubiuHooks {
             });
         } catch (Throwable t) {
             log(xi, "skip splash hook : " + t);
-        }
-    }
-
-    // ---------------- 激励视频：一键直领 ----------------
-
-    /**
-     * 统一卡点：rewardvideo/a$b.success()。
-     * a$b 是 a.m() 里 new 出来的 wb/o 回调，广告"加载成功、即将起播"时被调，
-     * 内部只有一句 a.l(activity)（各 SDK 子类覆写的真正 show）。
-     * 在这里拦截 = 任何渠道的激励视频都不会起播，直接走领奖收尾。
-     * 兜底再 hook 四个实现类的 l(Activity) 和 MngRewardAdLoader.showAd()。
-     */
-    private static void installRewardAutoSkip(final XposedInterface xi, final ClassLoader cl) {
-        try {
-            Class<?> cb = Class.forName("com.njh.ping.ad.rewardvideo.a$b", false, cl);
-            Method m = cb.getDeclaredMethod("success");
-            xi.hook(m).intercept(chain -> {
-                if (!Config.on(TARGET, K_AUTO_SKIP, true)) return chain.proceed();
-                Object self = chain.getThisObject();
-                Object loader = getField(self, "b");   // a$b.b = rewardvideo/a 实例
-                claimAndClose(xi, loader);
-                return null;                            // 不调 a.l()，广告不播
-            });
-        } catch (Throwable t) {
-            log(xi, "skip a$b.success : " + t);
-        }
-
-        // 兜底：各实现类的 l(Activity)（正常不会走到，防止别的路径直接调）
-        String[] impls = {
-                "ec.c",                                         // 穿山甲
-                "com.njh.ping.ad.rewardvideo.c",                // 广点通
-                "rb.d",                                         // 快手/gm
-                "com.njh.ping.ad.rewardvideo.MngRewardAdLoader" // H5
-        };
-        for (final String cn : impls) {
-            try {
-                Class<?> c = Class.forName(cn, false, cl);
-                for (Method m : c.getDeclaredMethods()) {
-                    if (!m.getName().equals("l")) continue;
-                    Class<?>[] ps = m.getParameterTypes();
-                    if (ps.length != 1 || ps[0] != android.app.Activity.class) continue;
-                    xi.hook(m).intercept(chain -> {
-                        if (!Config.on(TARGET, K_AUTO_SKIP, true)) return chain.proceed();
-                        claimAndClose(xi, chain.getThisObject());
-                        return null;
-                    });
-                }
-            } catch (Throwable t) {
-                log(xi, "skip l() of " + cn + " : " + t);
-            }
-        }
-
-        // 兜底：H5 视频页
-        try {
-            Class<?> mng = Class.forName(
-                    "com.njh.ping.ad.rewardvideo.MngRewardAdLoader", false, cl);
-            Method show = mng.getDeclaredMethod("showAd");
-            xi.hook(show).intercept(chain -> {
-                if (!Config.on(TARGET, K_AUTO_SKIP, true)) return chain.proceed();
-                claimAndClose(xi, chain.getThisObject());
-                return null;
-            });
-        } catch (Throwable t) {
-            log(xi, "skip MngRewardAdLoader.showAd : " + t);
-        }
-    }
-
-    /**
-     * 直接走发奖分支。
-     * 原本 i.c(null) -> r() 会按 i.c(scene) 分流：scene 非空且 != "reward_video" 时走
-     * AdModel.d(reportAdFinish 埋点)，不发奖，H5 页等不到 state=1 就一直"加载中"。
-     * 这里改为直接调 i.v("", bizKey, 1, null, null)：
-     *   v 的 p1 为空 -> 走 AdModel.g -> SpeedupServiceImpl.videoReport（真正的领奖上报）
-     *   成功回调 i$b -> q(1, json) -> 发 msg_play_ad_video_state{state:1,data:响应} 给 H5
-     * 然后置 i.i=true（已完成标记，避免 b() 里重复上报）并调 i.b(false) 收尾。
-     */
-    private static void claimAndClose(XposedInterface xi, Object loader) {
-        try {
-            Object imp = getField(loader, "g");
-            if (imp == null) {
-                log(xi, "reward claim: g is null");
-                return;
-            }
-            Object bizKey = getField(imp, "b");
-            boolean sent = false;
-            for (Method m : imp.getClass().getDeclaredMethods()) {
-                if (!m.getName().equals("v")) continue;
-                Class<?>[] ps = m.getParameterTypes();
-                if (ps.length != 5 || ps[0] != String.class || ps[1] != String.class
-                        || ps[2] != Integer.class || ps[3] != String.class) continue;
-                m.setAccessible(true);
-                m.invoke(imp, "", bizKey, Integer.valueOf(1), null, null);
-                sent = true;
-                break;
-            }
-            if (!sent) log(xi, "reward claim: v() not found");
-            // 已完成标记
-            try {
-                java.lang.reflect.Field f = imp.getClass().getDeclaredField("i");
-                f.setAccessible(true);
-                f.setBoolean(imp, true);
-            } catch (Throwable ignored) {
-            }
-            // 关闭收尾：发 state=5、预载下一支
-            for (Method m : imp.getClass().getDeclaredMethods()) {
-                if (m.getName().equals("b") && m.getParameterTypes().length == 1
-                        && m.getParameterTypes()[0] == Boolean.TYPE) {
-                    m.setAccessible(true);
-                    m.invoke(imp, Boolean.FALSE);
-                    break;
-                }
-            }
-            log(xi, "reward reported (videoReport), bizKey=" + bizKey);
-        } catch (Throwable t) {
-            log(xi, "reward claim failed: " + t);
         }
     }
 
@@ -563,8 +446,6 @@ public final class BiubiuHooks {
                     "时长校验全部通过（canSpeedup=true、余量 30 万秒），低时长弹窗隐藏，游客可用", "加速", false, false),
             new HookFeature(K_ADS, "屏蔽广告",
                     "开屏直接跳主页、插屏/信息流场景关闭", "广告", false, false),
-            new HookFeature(K_AUTO_SKIP, "激励视频一键直领",
-                    "点看广告不弹广告直接上报领奖；关闭后回落为3秒自动跳过", "广告", false, false),
             new HookFeature(K_H5_FREE, "免广告领时长（H5 注入）",
                     "在「我的加速时长」页把倒计时清零并写白名单 cookie，点领取直接到账，不走原生广告", "加速", false, false),
             new HookFeature(K_FASTJSON_VIP, "本地 VIP 标记",
