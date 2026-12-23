@@ -10,8 +10,8 @@ android {
         applicationId = "io.dsh.todaywmhook"
         minSdk = 26
         targetSdk = 36
-        versionCode = 30
-        versionName = "5.4"
+        versionCode = 31
+        versionName = "5.5"
     }
     buildFeatures {
         buildConfig = true
