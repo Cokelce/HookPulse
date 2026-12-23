@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!--
+      QUERY_ALL_PACKAGES：让模块能查询任意已安装应用，从而自动获取新增 Hook 目标的图标。
+      不加这个权限的话，Android 11+ 只能看到 <queries> 里显式声明的包名，
+      每新增一个 HookTarget 都要手动补一行，漏了图标就会退化成首字母色块。
+      本模块不上架 Google Play（LSPosed 模块靠侧载安装），该权限可用。
+    -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <application
         android:name=".HookPulseApp"
         android:label="@string/app_name"
@@ -22,7 +29,16 @@
             android:exported="true"
             android:grantUriPermissions="false" />
     </application>
+    <!--
+      兜底：部分 ROM 对 QUERY_ALL_PACKAGES 做了限制，这里再显式声明已知目标，
+      同时用 intent 声明覆盖所有带桌面图标的应用（含将来新增的目标）。
+    -->
     <queries>
         <package android:name="com.xhey.xcamera" />
+        <package android:name="com.example.administrator.searchpicturetool" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 </manifest>

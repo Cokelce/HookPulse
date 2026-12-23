@@ -35,19 +35,152 @@ public final class SoutuHooks {
     static final long VIP_EXPIRE_MS = 4092566400000L;
     /** 最高 VIP 等级（en.ˉ 常量：0/1/2/3）。 */
     static final int VIP_MAX_LEVEL = 3;
+    /** 展示用称号：App 里的稀有头衔「元老捐赠会员」。 */
+    static final String VIP_TOP_LABEL = "元老捐赠会员";
 
     /** 运行时探针已执行标记。 */
     private static volatile boolean dumped = false;
 
     private SoutuHooks() {}
 
+    /** 真实类加载器上是否已装过 hook（防止重复安装）。 */
+    private static volatile boolean realInstalled = false;
+
     public static void install(final XposedInterface xi, final ClassLoader cl) {
         log(xi, "loaded into " + TARGET);
+        // 爱加密壳：真实类由壳新建的 ClassLoader 加载，onPackageLoaded 给的 default loader
+        // 里只有被抽空方法体的 stub，必须等到真实 Application 的 attachBaseContext 再装。
+        boolean shell = false;
+        try {
+            Class.forName("s.h.e.l.l.A", false, cl);
+            shell = true;
+        } catch (Throwable ignored) {
+        }
+        if (!shell) {
+            installReal(xi, cl);
+        } else {
+            log(xi, "shell detected, deferring hook install");
+            try {
+                // 壳的 AppComponentFactory 会返回真正加载业务类的 ClassLoader
+                try {
+                    Class<?> acf = Class.forName("s.h.e.l.l.A", false, cl);
+                    Method ic = acf.getDeclaredMethod("instantiateClassLoader",
+                            ClassLoader.class,
+                            Class.forName("android.content.pm.ApplicationInfo", false, cl));
+                    xi.hook(ic).intercept(chain -> {
+                        Object ret = chain.proceed();
+                        try {
+                            if (ret instanceof ClassLoader && ret != cl) {
+                                ClassLoader real = (ClassLoader) ret;
+                                Class.forName(
+                                        "com.wander.android.searchpicturetool.model.bean.VipData",
+                                        false, real);
+                                installReal(xi, real);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        return ret;
+                    });
+                    log(xi, "hooked A.instantiateClassLoader");
+                } catch (Throwable t) {
+                    log(xi, "hook A.instantiateClassLoader failed: " + t);
+                }
+                Class<?> app = Class.forName("android.app.Application", false, cl);
+                final Method attach = app.getDeclaredMethod(
+                        "attachBaseContext", android.content.Context.class);
+                xi.hook(attach).intercept(chain -> {
+                    Object ret = chain.proceed();
+                    maybeInstallReal(xi, cl, chain.getThisObject());
+                    return ret;
+                });
+                final Method onCreate = app.getDeclaredMethod("onCreate");
+                xi.hook(onCreate).intercept(chain -> {
+                    Object ret = chain.proceed();
+                    maybeInstallReal(xi, cl, chain.getThisObject());
+                    return ret;
+                });
+                // 壳自己的 Application：attachBaseContext / onCreate 跑完时，
+                // native 已经把真实 APP 实例放进静态字段 n
+                try {
+                    Class<?> sCls = Class.forName("s.h.e.l.l.S", false, cl);
+                    final Method sAttach = sCls.getDeclaredMethod(
+                            "attachBaseContext", android.content.Context.class);
+                    xi.hook(sAttach).intercept(chain -> {
+                        Object ret = chain.proceed();
+                        maybeFromShellStatic(xi, cl, sCls);
+                        return ret;
+                    });
+                    final Method sCreate = sCls.getDeclaredMethod("onCreate");
+                    xi.hook(sCreate).intercept(chain -> {
+                        Object ret = chain.proceed();
+                        maybeFromShellStatic(xi, cl, sCls);
+                        return ret;
+                    });
+                    log(xi, "hooked shell S lifecycle");
+                } catch (Throwable t) {
+                    log(xi, "hook shell S failed: " + t);
+                }
+                // 兜底：主线程延迟两次，通过 ActivityThread.currentApplication() 再取一次
+                try {
+                    android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+                    h.postDelayed(() -> tryInstallViaActivityThread(xi, cl), 1500L);
+                    h.postDelayed(() -> tryInstallViaActivityThread(xi, cl), 4000L);
+                } catch (Throwable ignored) {
+                }
+            } catch (Throwable t) {
+                log(xi, "defer install failed: " + t);
+            }
+        }
+    }
+
+    private static void tryInstallViaActivityThread(final XposedInterface xi,
+                                                    final ClassLoader shellCl) {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object thread = at.getMethod("currentActivityThread").invoke(null);
+            if (thread == null) return;
+            Object app = at.getMethod("currentApplication").invoke(thread);
+            if (app != null) maybeInstallReal(xi, shellCl, app);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 真实 Application 出现时（类名 APP 且 ClassLoader 不同于壳），在它的 ClassLoader 上安装 hook。 */
+    private static void maybeInstallReal(final XposedInterface xi,
+                                        final ClassLoader shellCl, Object app) {
+        try {
+            Class<?> self = app.getClass();
+            if (!self.getName().equals("com.wander.android.searchpicturetool.app.APP")) return;
+            ClassLoader real = self.getClassLoader();
+            if (real != null) {
+                installReal(xi, real);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 从壳的静态字段 n 取出真实 Application，用它的 ClassLoader 安装 hook。 */
+    private static void maybeFromShellStatic(final XposedInterface xi,
+                                             final ClassLoader shellCl, Class<?> sCls) {
+        try {
+            java.lang.reflect.Field n = sCls.getDeclaredField("n");
+            n.setAccessible(true);
+            Object app = n.get(null);
+            if (app != null) maybeInstallReal(xi, shellCl, app);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static synchronized void installReal(final XposedInterface xi, final ClassLoader cl) {
+        if (realInstalled) return;
+        realInstalled = true;
+        log(xi, "installing hooks on classloader " + cl);
         installNetResponse(xi, cl);
         installVipBean(xi, cl);
         installVipSingleton(xi, cl);
         installVipServices(xi, cl);
         installVipFlags(xi, cl);
+        installVipLabels(xi, cl);
         installGsonPatch(xi, cl);
         installTimesBeans(xi, cl);
         installPrefsGuard(xi, cl);
@@ -277,6 +410,79 @@ public final class SoutuHooks {
 
     // ================= 3b2. 所有 isVip() 标记（会员图标）=================
 
+    // ================= 3b1. 会员称号/头衔 =================
+
+    /**
+     * 搜图神器的会员称号是服务端下发的 User.vipLabel / VipData.vipName，
+     * 未登录或服务端没给时界面显示布局里的默认文案「普通用户」。
+     * 这里在 UI 层把相关 TextView 的文案统一改成最高等级称号。
+     */
+    private static void installVipLabels(final XposedInterface xi, final ClassLoader cl) {
+        // 1) TextView.setText(CharSequence)：命中“普通用户”“激活稀有头衔”等占位文案时替换
+        try {
+            Class<?> tv = Class.forName("android.widget.TextView", false, cl);
+            for (final Method m : tv.getDeclaredMethods()) {
+                if (!m.getName().equals("setText")) continue;
+                Class<?>[] ps = m.getParameterTypes();
+                if (ps.length == 1 && ps[0] == CharSequence.class) {
+                    xi.hook(m).intercept(chain -> {
+                        Object arg = chain.getArg(0);
+                        if (Config.on(TARGET, K_VIP, true) && arg instanceof CharSequence) {
+                            String s = arg.toString();
+                            String rep = mapVipLabel(s);
+                            if (rep != null) {
+                                return chain.proceed(new Object[]{rep});
+                            }
+                        }
+                        return chain.proceed();
+                    });
+                }
+            }
+            log(xi, "vip label text hook installed");
+        } catch (Throwable t) {
+            log(xi, "skip vip label text: " + t);
+        }
+
+        // 2) 抽屉里的会员头衔（nav_ji_huo_layout / nav_ji_huo_vip_flag_tv）强制可见并显示最高称号
+        try {
+            Class<?> act = Class.forName("android.app.Activity", false, cl);
+            Method onPostResume = act.getDeclaredMethod("onPostResume");
+            final int idLayout = 0x7f0a0be0;
+            final int idText = 0x7f0a0be2;
+            xi.hook(onPostResume).intercept(chain -> {
+                Object ret = chain.proceed();
+                try {
+                    if (!Config.on(TARGET, K_VIP, true)) return ret;
+                    Object a = chain.getThisObject();
+                    Method findViewById = a.getClass().getMethod("findViewById", int.class);
+                    Object layout = findViewById.invoke(a, idLayout);
+                    if (layout instanceof android.view.View) {
+                        ((android.view.View) layout).setVisibility(android.view.View.VISIBLE);
+                    }
+                    Object tv = findViewById.invoke(a, idText);
+                    if (tv instanceof android.widget.TextView) {
+                        ((android.widget.TextView) tv).setText(VIP_TOP_LABEL);
+                    }
+                } catch (Throwable ignored) {
+                }
+                return ret;
+            });
+            log(xi, "drawer vip label hook installed");
+        } catch (Throwable t) {
+            log(xi, "skip drawer vip label: " + t);
+        }
+    }
+
+    /** 需要替换成最高等级称号的占位文案。 */
+    private static String mapVipLabel(String s) {
+        if (s == null) return null;
+        String t = s.trim();
+        if (t.length() == 0) return null;
+        if (t.equals("普通用户") || t.equals("普通会员")) return VIP_TOP_LABEL;
+        if (t.contains("激活稀有头衔") || t.contains("点击激活")) return VIP_TOP_LABEL;
+        return null;
+    }
+
     /**
      * 壁纸/视频/工具配置等 bean 的 isVip() 控制界面上“会员”角标与会员图标。
      * 统一置 true。运行时类若不存在则跳过。
@@ -380,10 +586,7 @@ public final class SoutuHooks {
             setLong(self, "lastMillions", VIP_EXPIRE_MS);
             setObj(self, "hasFreeDays", Boolean.TRUE);
             setInt(self, "freeDays", 99999);
-            Object name = get(self, "vipName");
-            if (name == null || ((String) name).isEmpty()) {
-                setObj(self, "vipName", "至尊会员");
-            }
+            setObj(self, "vipName", VIP_TOP_LABEL);
         } catch (Throwable ignored) {
         }
     }
@@ -398,10 +601,8 @@ public final class SoutuHooks {
             setLong(self, "pcVipPastDueTime", VIP_EXPIRE_MS);
             setLong(self, "vitalityVipPastDueTime", VIP_EXPIRE_MS);
             setLong(self, "vitalityPcVipPastDueTime", VIP_EXPIRE_MS);
-            Object label = get(self, "vipLabel");
-            if (label == null || ((String) label).isEmpty()) {
-                setObj(self, "vipLabel", "至尊会员");
-            }
+            // 称号一律给最高等级（服务端可能下发“普通用户”）
+            setObj(self, "vipLabel", VIP_TOP_LABEL);
         } catch (Throwable ignored) {
         }
     }

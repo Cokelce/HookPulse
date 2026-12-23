@@ -235,10 +235,38 @@ private fun AppIcon(target: HookTarget, size: Int = 44) {
     }
 }
 
-/** 读取目标应用真实图标（Android 11+ 需要 manifest 里的 <queries> 声明）。 */
+/**
+ * 读取目标应用真实图标。
+ *
+ * Android 11+ 有包可见性限制，模块已在 Manifest 声明 QUERY_ALL_PACKAGES，
+ * 并用 launcher intent 兜底，因此新增 HookTarget 无需再改任何配置即可自动取到图标。
+ * 这里再做三级降级，应对个别 ROM 的限制：
+ *   1) getApplicationIcon(pkg)
+ *   2) getApplicationInfo(pkg, 0).loadIcon(pm)
+ *   3) 通过 launcher Intent 解析出的 ActivityInfo 取图标
+ * 全部失败才返回 null（界面退化为首字母色块）。
+ */
 private fun loadAppIcon(ctx: Context, pkg: String): Bitmap? {
+    val pm = ctx.packageManager
+    val d: android.graphics.drawable.Drawable? = try {
+        pm.getApplicationIcon(pkg)
+    } catch (t: Throwable) {
+        null
+    } ?: try {
+        pm.getApplicationInfo(pkg, 0).loadIcon(pm)
+    } catch (t: Throwable) {
+        null
+    } ?: try {
+        val intent = android.content.Intent(android.content.Intent.ACTION_MAIN, null)
+            .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+            .setPackage(pkg)
+        pm.queryIntentActivities(intent, 0).firstOrNull()?.activityInfo?.loadIcon(pm)
+    } catch (t: Throwable) {
+        null
+    }
+
+    if (d == null) return null
     return try {
-        val d = ctx.packageManager.getApplicationIcon(pkg)
         val w = if (d.intrinsicWidth > 0) d.intrinsicWidth else 96
         val h = if (d.intrinsicHeight > 0) d.intrinsicHeight else 96
         val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
