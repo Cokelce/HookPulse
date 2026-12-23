@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.Miuix" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFF5F5F7</item>
+    </style>
+</resources>

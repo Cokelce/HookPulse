@@ -1,0 +1,2 @@
+<resources><string name="app_name">HookPulse</string>    <string name="app_description">多应用 Hook 管理模块（libxposed API 102），当前支持今日水印相机。</string>
+</resources>
