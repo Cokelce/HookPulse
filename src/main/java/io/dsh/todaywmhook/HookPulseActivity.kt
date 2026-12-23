@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -518,6 +519,8 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
     var checking by remember { mutableStateOf(false) }
     var body by remember { mutableStateOf(prefs.getString("last_body", "") ?: "") }
     var apkUrl by remember { mutableStateOf(prefs.getString("last_apk_url", "") ?: "") }
+    var tagName by remember { mutableStateOf(prefs.getString("last_tag", "") ?: "") }
+    var showDetail by remember { mutableStateOf(false) }
 
     fun runCheck() {
         if (checking) return
@@ -530,12 +533,13 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
             var apk = ""
             var page = ""
             var relBody = ""
+            var tag = ""
             try {
                 val r = UpdateChecker.checkGithub(repo.trim())
                 if (r == null) {
                     text = "检查失败：仓库不存在或无 Releases"
                 } else {
-                    val tag = r[0]; apk = r[1]; page = r[3]
+                    tag = r[0]; apk = r[1]; page = r[3]
                     relBody = r[2]
                     val cur = try {
                         val pi = c.packageManager.getPackageInfo(c.packageName, 0)
@@ -558,12 +562,14 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
                 .putString("last_apk_url", apk)
                 .putString("last_repo_url", page)
                 .putString("last_body", relBody)
+                .putString("last_tag", tag)
                 .apply()
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 checking = false
                 state = newState
                 body = relBody
                 apkUrl = apk
+                tagName = tag
                 if (newState != "has_new") {
                     android.widget.Toast.makeText(c, text, android.widget.Toast.LENGTH_SHORT).show()
                 }
@@ -589,32 +595,127 @@ private fun UpdateCheckCard(modifier: Modifier = Modifier) {
                 Spacer(Modifier.width(4.dp))
                 Text("›", fontSize = 15.sp, color = Color(0xFF4F46E5), fontWeight = FontWeight.Bold)
             }
-            Spacer(Modifier.height(6.dp))
             if (state == "has_new") {
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    ellipsis(body.ifBlank { "（该版本未提供更新说明）" }, 400),
-                    fontSize = 11.sp,
+                    ellipsis(releaseSummary(body), 36),
+                    fontSize = 10.sp,
                     color = cs.onSurfaceVariantSummary,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    apkUrl.ifBlank { "无下载地址" }.let {
-                        if (it.length > 60) it.take(57) + "…" else it
-                    },
-                    fontSize = 11.sp,
-                    color = Color(0xFF4F46E5),
-                    modifier = Modifier.clickable(enabled = apkUrl.isNotBlank()) {
-                        if (apkUrl.isNotBlank()) openInBrowser(c, apkUrl)
-                    },
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "点击地址自动下载 APK",
+                    "发现 " + tagName.ifBlank { "新版本" },
+                    fontSize = 11.sp,
+                    color = Color(0xFF4F46E5),
+                    modifier = Modifier.clickable { showDetail = true },
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "查看更新说明与下载",
                     fontSize = 10.sp,
                     color = cs.onSurfaceVariantSummary,
                 )
             } else {
                 Text("v" + currentVersionName(c), fontSize = 10.sp, color = cs.onSurfaceVariantSummary)
+            }
+        }
+    }
+
+    if (showDetail) {
+        UpdateDetailDialog(
+            tag = tagName,
+            body = body,
+            apkUrl = apkUrl,
+            onDownload = { if (apkUrl.isNotBlank()) openInBrowser(c, apkUrl) },
+            onDismiss = { showDetail = false },
+        )
+    }
+}
+
+/** 从 Release markdown 正文里取一行人类可读的摘要（去掉 #、*、反引号等标记）。 */
+private fun releaseSummary(body: String): String {
+    if (body.isBlank()) return "该版本未提供更新说明"
+    for (raw in body.lines()) {
+        var line = raw.trim()
+        if (line.isEmpty()) continue
+        if (line.startsWith("#")) line = line.trimStart('#').trim()
+        if (line.isEmpty()) continue
+        line = line.replace("**", "").replace("`", "").replace("*", "")
+        line = line.trim()
+        if (line.isEmpty()) continue
+        return line
+    }
+    return "该版本未提供更新说明"
+}
+
+/** 把 Release markdown 正文转成适合纯文本显示的内容（去标记、去空行）。 */
+private fun plainReleaseText(body: String): String {
+    if (body.isBlank()) return "该版本未提供更新说明"
+    val out = StringBuilder()
+    for (raw in body.lines()) {
+        var line = raw.trim()
+        if (line.isEmpty()) continue
+        val isBullet = line.startsWith("-") || line.startsWith("*")
+        if (isBullet) line = line.trimStart('-', '*').trim()
+        if (line.startsWith("#")) line = line.trimStart('#').trim()
+        line = line.replace("**", "").replace("`", "")
+        if (line.isEmpty()) continue
+        out.append(if (isBullet) "· " else "").append(line).append('\n')
+    }
+    return out.toString().trim().ifEmpty { "该版本未提供更新说明" }
+}
+
+/** 更新详情弹窗：完整更新说明 + 下载按钮。 */
+@Composable
+private fun UpdateDetailDialog(
+    tag: String,
+    body: String,
+    apkUrl: String,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MiuixTheme.colorScheme
+    Dialog(onDismissRequest = onDismiss) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp)) {
+                Text(
+                    "更新说明" + if (tag.isNotBlank()) " · " + tag else "",
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        plainReleaseText(body),
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariantSummary,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                if (apkUrl.isNotBlank()) {
+                    Text(
+                        apkUrl,
+                        fontSize = 10.sp,
+                        color = Color(0xFF4F46E5),
+                        modifier = Modifier.clickable(onClick = onDownload),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            onDownload()
+                            onDismiss()
+                        },
+                        enabled = apkUrl.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("下载") }
+                    TextButton("关闭", onClick = onDismiss, modifier = Modifier.weight(1f))
+                }
             }
         }
     }
