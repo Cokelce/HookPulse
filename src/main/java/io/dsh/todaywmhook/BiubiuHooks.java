@@ -321,37 +321,47 @@ public final class BiubiuHooks {
     private static void claimAndClose(XposedInterface xi, Object loader, String showId) {
         try {
             Object imp = (loader == null) ? null : getField(loader, "g");
-            if (imp == null) { toast("[HP] 找不到任务对象 i"); return; }
+            if (imp == null) { toast("[HP] 找不到任务对象 i (loader=" + loader + ")"); return; }
+            Class<?> ic = imp.getClass();
+            StringBuilder found = new StringBuilder();
+            for (Method md : ic.getDeclaredMethods()) {
+                if (md.getName().equals("c") || md.getName().equals("v") || md.getName().equals("r")) {
+                    found.append(md.getName()).append('/').append(md.getParameterTypes().length).append(' ');
+                }
+            }
             boolean sent = false;
             if (showId != null && !showId.isEmpty()) {
-                for (Method m : imp.getClass().getDeclaredMethods()) {
-                    if (m.getName().equals("c") && m.getParameterTypes().length == 1
-                            && m.getParameterTypes()[0] == String.class) {
-                        m.setAccessible(true); m.invoke(imp, showId); sent = true; break;
+                // App 在 onReward 里就是 i.c(adInfo.getShowId())
+                for (Method m : ic.getDeclaredMethods()) {
+                    if (!m.getName().equals("c") || m.getParameterTypes().length != 1) continue;
+                    m.setAccessible(true); m.invoke(imp, showId); sent = true; break;
+                }
+                if (!sent) {
+                    for (Method m : ic.getDeclaredMethods()) {
+                        if (!m.getName().equals("r") || m.getParameterTypes().length != 2) continue;
+                        m.setAccessible(true); m.invoke(imp, showId, 0); sent = true; break;
                     }
                 }
             }
             if (!sent) {
+                // 退回 v()：按名字+参数个数定位，避开参数类型反射加载问题
                 Object bizKey = showId;
                 if (bizKey == null) {
                     try {
                         Object adInfo = getField(loader, "f");
-                        if (adInfo != null) { Object v = adInfo.getClass().getMethod("j").invoke(adInfo); if (v instanceof String) bizKey = v; }
+                        if (adInfo != null) { Object v = adInfo.getClass().getMethod("j").invoke(adInfo); if (v instanceof String && !((String) v).isEmpty()) bizKey = v; }
                     } catch (Throwable ignored) {}
                 }
                 if (bizKey == null) bizKey = getField(imp, "b");
                 Object scene = getField(imp, "c");
                 if (!(scene instanceof String) || (!((String) scene).isEmpty() && !"reward_video".equals(scene))) scene = "";
-                for (Method m : imp.getClass().getDeclaredMethods()) {
-                    if (!m.getName().equals("v")) continue;
-                    Class<?>[] ps = m.getParameterTypes();
-                    if (ps.length != 5 || ps[0] != String.class || ps[1] != String.class
-                            || ps[2] != Integer.class || ps[3] != String.class) continue;
-                    m.setAccessible(true); m.invoke(imp, scene, bizKey, Integer.valueOf(1), null, null); sent = true; break;
+                for (Method m : ic.getDeclaredMethods()) {
+                    if (!m.getName().equals("v") || m.getParameterTypes().length != 5) continue;
+                    m.setAccessible(true);
+                    m.invoke(imp, scene, bizKey, Integer.valueOf(1), null, null); sent = true; break;
                 }
             }
-            if (!sent) { toast("[HP] 上报方法未找到"); return; }
-            // 延迟关闭，让 state=1 先于 state=5 到达页面
+            if (!sent) { toast("[HP] 上报方法未找到，i=" + ic.getName() + " 方法: " + found); return; }
             final Object impF = imp;
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
                 try {
@@ -363,7 +373,7 @@ public final class BiubiuHooks {
                     }
                 } catch (Throwable ignored) {}
             }, 2500L);
-            toast("[HP] 已上报 showId/bizKey=" + showId);
+            toast("[HP] 已上报 showId=" + showId);
         } catch (Throwable t) {
             toast("[HP] 上报异常: " + t);
         }
