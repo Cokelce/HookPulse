@@ -203,9 +203,13 @@ public final class BiubiuHooks {
     }
 
     /**
-     * 在播放器对象上取 g（rewardvideo/i），依次调 c(String) 与 b(boolean)。
-     * i.c(null) -> r(null,0) -> v(c, bizKey, 1, ...) -> AdModel.d/g -> videoReport 上报领奖
-     * i.b(false) 关页面、清冷却、发 state=5 通知、预载下一支
+     * 直接走发奖分支。
+     * 原本 i.c(null) -> r() 会按 i.c(scene) 分流：scene 非空且 != "reward_video" 时走
+     * AdModel.d(reportAdFinish 埋点)，不发奖，H5 页等不到 state=1 就一直"加载中"。
+     * 这里改为直接调 i.v("", bizKey, 1, null, null)：
+     *   v 的 p1 为空 -> 走 AdModel.g -> SpeedupServiceImpl.videoReport（真正的领奖上报）
+     *   成功回调 i$b -> q(1, json) -> 发 msg_play_ad_video_state{state:1,data:响应} 给 H5
+     * 然后置 i.i=true（已完成标记，避免 b() 里重复上报）并调 i.b(false) 收尾。
      */
     private static void claimAndClose(XposedInterface xi, Object loader) {
         try {
@@ -214,14 +218,27 @@ public final class BiubiuHooks {
                 log(xi, "reward claim: g is null");
                 return;
             }
+            Object bizKey = getField(imp, "b");
+            boolean sent = false;
             for (Method m : imp.getClass().getDeclaredMethods()) {
-                if (m.getName().equals("c") && m.getParameterTypes().length == 1
-                        && m.getParameterTypes()[0] == String.class) {
-                    m.setAccessible(true);
-                    m.invoke(imp, new Object[]{null});
-                    break;
-                }
+                if (!m.getName().equals("v")) continue;
+                Class<?>[] ps = m.getParameterTypes();
+                if (ps.length != 5 || ps[0] != String.class || ps[1] != String.class
+                        || ps[2] != Integer.class || ps[3] != String.class) continue;
+                m.setAccessible(true);
+                m.invoke(imp, "", bizKey, Integer.valueOf(1), null, null);
+                sent = true;
+                break;
             }
+            if (!sent) log(xi, "reward claim: v() not found");
+            // 已完成标记
+            try {
+                java.lang.reflect.Field f = imp.getClass().getDeclaredField("i");
+                f.setAccessible(true);
+                f.setBoolean(imp, true);
+            } catch (Throwable ignored) {
+            }
+            // 关闭收尾：发 state=5、预载下一支
             for (Method m : imp.getClass().getDeclaredMethods()) {
                 if (m.getName().equals("b") && m.getParameterTypes().length == 1
                         && m.getParameterTypes()[0] == Boolean.TYPE) {
@@ -230,7 +247,7 @@ public final class BiubiuHooks {
                     break;
                 }
             }
-            log(xi, "reward claimed without playing");
+            log(xi, "reward reported (videoReport), bizKey=" + bizKey);
         } catch (Throwable t) {
             log(xi, "reward claim failed: " + t);
         }

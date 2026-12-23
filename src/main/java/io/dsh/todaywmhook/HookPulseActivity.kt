@@ -107,10 +107,20 @@ private fun relaxAll(ctx: Context) {
 private fun currentContext(): Context = LocalContext.current
 
 /** 目标应用的配置：优先框架远程配置（目标进程可读），未连接服务时退回本地文件。 */
+/**
+ * 开关以模块本地的 SharedPreferences 为唯一事实来源（退出/重启都不会丢）；
+ * LSPosed 服务在线时再镜像一份到远程 prefs，目标进程两条路都能读到。
+ */
 private fun prefsFor(ctx: Context, pkg: String): SharedPreferences {
-    val remote = XposedBridge.remotePrefs(pkg)
-    if (remote != null) return remote
     return ctx.getSharedPreferences("cfg_" + pkg.replace('.', '_'), Context.MODE_PRIVATE)
+}
+
+/** 写开关：先写本地，再尽力镜像到远程（失败不影响本地）。 */
+private fun SharedPreferences.putBool(pkg: String, key: String, value: Boolean) {
+    edit().putBoolean(key, value).apply()
+    try {
+        XposedBridge.remotePrefs(pkg)?.edit()?.putBoolean(key, value)?.apply()
+    } catch (_: Throwable) {}
 }
 
 private fun openAppInfo(ctx: Context, pkg: String) {
@@ -851,7 +861,7 @@ private fun AppCard(target: HookTarget, onOpen: (String) -> Unit, onTick: () -> 
                 checked = master,
                 onCheckedChange = { v ->
                     master = v
-                    prefs.edit().putBoolean(Config.MASTER, v).apply()
+                    prefs.putBool(target.pkg, Config.MASTER, v)
                     if (v) autoRequestScope(c, target)
                     onTick()
                 },
@@ -991,7 +1001,7 @@ private fun DetailScreen(
                             checked = master,
                             onCheckedChange = {
                                 master = it
-                                prefs.edit().putBoolean(Config.MASTER, it).apply()
+                                prefs.putBool(target.pkg, Config.MASTER, it)
                                 if (it) autoRequestScope(c, target)
                                 onTick()
                             },
@@ -1013,13 +1023,13 @@ private fun DetailScreen(
                             modifier = Modifier.weight(1f),
                         )
                         MiniChip("全开", active = true) {
-                            for (f in target.features) prefs.edit().putBoolean(f.key, true).apply()
+                            for (f in target.features) prefs.putBool(target.pkg, f.key, true)
                             refresh++
                             onTick()
                         }
                         Spacer(Modifier.width(8.dp))
                         MiniChip("全关", active = false) {
-                            for (f in target.features) prefs.edit().putBoolean(f.key, false).apply()
+                            for (f in target.features) prefs.putBool(target.pkg, f.key, false)
                             refresh++
                             onTick()
                         }
@@ -1082,7 +1092,7 @@ private fun DetailScreen(
                                     checked = master && prefs.getBoolean(f.key, f.defOn),
                                     enabled = master,
                                     onChecked = { v ->
-                                        prefs.edit().putBoolean(f.key, v).apply()
+                                        prefs.putBool(target.pkg, f.key, v)
                                         refresh++
                                         onTick()
                                     },

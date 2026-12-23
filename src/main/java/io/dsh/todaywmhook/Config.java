@@ -66,34 +66,35 @@ public final class Config {
         boolean resolved = false;
         boolean value = def;
 
-        // 1) 框架远程配置（libxposed 推荐方式，模块 App 侧用同一个 group 读写）
+        // 1) 模块 ContentProvider：读模块本地 SharedPreferences（App 侧写入的事实来源）
         try {
-            XposedInterface xi = XI;
-            if (xi != null) {
-                SharedPreferences p = xi.getRemotePreferences("cfg_" + pkg.replace('.', '_'));
-                value = p.getBoolean(key, def);
-                resolved = true;
+            Context ctx = currentApp();
+            if (ctx != null) {
+                Bundle in = new Bundle();
+                in.putString("key", key);
+                in.putBoolean("def", def);
+                Bundle out = ctx.getContentResolver().call(PROVIDER_URI, "get", pkg, in);
+                if (out != null && out.containsKey("value")) {
+                    value = out.getBoolean("value", def);
+                    resolved = true;
+                }
             }
         } catch (Throwable ignored) {
         }
 
-        // 2) 兜底：模块的 ContentProvider（部分框架不支持远程配置时）
+        // 2) 兜底：框架远程配置（镜像副本）
         if (!resolved) {
             try {
-                Context ctx = currentApp();
-                if (ctx != null) {
-                    Bundle in = new Bundle();
-                    in.putString("key", key);
-                    in.putBoolean("def", def);
-                    Bundle out = ctx.getContentResolver().call(PROVIDER_URI, "get", pkg, in);
-                    if (out != null && out.containsKey("value")) {
-                        value = out.getBoolean("value", def);
-                        resolved = true;
-                    }
+                XposedInterface xi = XI;
+                if (xi != null) {
+                    SharedPreferences p = xi.getRemotePreferences("cfg_" + pkg.replace('.', '_'));
+                    value = p.getBoolean(key, def);
+                    resolved = true;
                 }
             } catch (Throwable ignored) {
             }
         }
+
 
         // 应用已起来：补一次“已注入”上报
         if (REPORTED.add(pkg)) {
