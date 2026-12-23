@@ -12,8 +12,8 @@ android {
         targetSdk = 36
         // 版本号约定（2026-12-23 定）：versionName 用三段补丁号小步递增，如 5.7.1 / 5.7.2 / 5.7.3；
         // 大版本只在不兼容改动时升。versionCode 每次发版仍必须 +1（Android 靠它判断升级）
-        versionCode = 44
-        versionName = "5.7.11"
+        versionCode = 45
+        versionName = "5.7.12"
     }
     buildFeatures {
         buildConfig = true

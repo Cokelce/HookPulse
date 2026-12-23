@@ -270,21 +270,35 @@ public final class BiubiuHooks {
             xi.hook(m).intercept(chain -> {
                 if (!Config.on(TARGET, K_NATIVE_CLAIM, true)) return chain.proceed();
                 Object ad = chain.getThisObject();
-                String showId = null;
+                Object info = null;
                 try {
                     Object status = ad.getClass().getMethod("checkAdStatus").invoke(ad);
-                    Object info = status.getClass().getMethod("getATTopAdInfo").invoke(status);
-                    if (info != null) {
-                        Object sid = info.getClass().getMethod("getShowId").invoke(info);
-                        if (sid instanceof String) showId = (String) sid;
-                    }
+                    if (status != null) info = status.getClass().getMethod("getATTopAdInfo").invoke(status);
                 } catch (Throwable t) {
-                    toast("[HP] 取 showId 失败: " + t);
+                    toast("[HP] 取 AdInfo 失败: " + t);
                 }
-                Object loader = sPendingLoader.get();
-                toast("[HP] 拦截播放，showId=" + showId);
-                claimAndClose(xi, loader, showId);
-                return null;   // 不播
+                // 对方做法：取广告对象上的 mListener（App 自己注册的 ATRewardVideoListener），
+                // 伪造 SDK 回调顺序 PlayStart -> onReward -> PlayEnd -> Closed，
+                // App 的 onReward 会用真实 showId 做 videoReport + 曝光上报。
+                Object listener = null;
+                try { listener = ad.getClass().getField("mListener").get(ad); } catch (Throwable ignored) {}
+                if (listener != null && info != null) {
+                    try {
+                        call(listener, "onRewardedVideoAdPlayStart", info);
+                        call(listener, "onReward", info);
+                        call(listener, "onRewardedVideoAdPlayEnd", info);
+                        toast("[HP] 已为你跳过广告");
+                        final Object lf = listener; final Object inf = info;
+                        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                                () -> { try { call(lf, "onRewardedVideoAdClosed", inf); } catch (Throwable ignored) {} }, 2500L);
+                        return null;   // 不播
+                    } catch (Throwable t) {
+                        toast("[HP] 伪造回调失败: " + t);
+                    }
+                }
+                toast("[HP] listener/info 缺失，退回直报 (showId=" + (info == null ? null : showIdOf(info)) + ")");
+                claimAndClose(xi, sPendingLoader.get(), info == null ? null : showIdOf(info));
+                return null;
             });
         } catch (Throwable t) {
             log(xi, "skip controlShow : " + t);
@@ -315,6 +329,21 @@ public final class BiubiuHooks {
         } catch (Throwable t) {
             log(xi, "skip claim diagnostics : " + t);
         }
+    }
+
+    private static void call(Object target, String name, Object arg) throws Exception {
+        for (Method m : target.getClass().getMethods()) {
+            if (!m.getName().equals(name) || m.getParameterTypes().length != 1) continue;
+            m.setAccessible(true);
+            m.invoke(target, arg);
+            return;
+        }
+        throw new NoSuchMethodException(name);
+    }
+
+    private static String showIdOf(Object adInfo) {
+        try { Object v = adInfo.getClass().getMethod("getShowId").invoke(adInfo); return v instanceof String ? (String) v : null; }
+        catch (Throwable t) { return null; }
     }
 
     /** showId 非空走 App 原生的 i.c(showId)；否则退回 i.v 强制发奖分支。 */
